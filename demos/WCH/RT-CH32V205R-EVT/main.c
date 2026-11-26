@@ -1,0 +1,674 @@
+/*
+    ChibiOS - Copyright (C) 2006-2026 Giovanni Di Sirio.
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+*/
+
+/*
+ * Test application for the CH32V205 XHAL port: clocks, PAL, system tick
+ * and SIO, then the RT and OSLIB test suites.
+ *
+ * Everything is printed on USART1 (PA9 TX, PA10 RX, 115200-8-N-1) and also
+ * kept in a RAM buffer, which is read back with a debug probe once the
+ * application has parked itself, see the "status" word. The checks made
+ * before the test suites print one line each, starting with "+++".
+ */
+
+#include <string.h>
+
+#include "ch.h"
+#include "hal.h"
+
+#include "ch_test.h"
+#include "rt_test_root.h"
+#include "oslib_test_root.h"
+
+#include "testlog.h"
+
+volatile struct test_log test_log __attribute__((section(".noinit"), used));
+
+static hal_buffered_sio_c bsio1;
+static uint8_t rxbuf[32];
+static uint8_t txbuf[64];
+static BaseSequentialStream *console;
+static event_listener_t console_listener;
+
+/*
+ * RAM log stream. The suites print far more than fits in RAM, so the stream
+ * works line by line and keeps only the lines that carry a verdict: test
+ * case and sequence titles, results, and anything mentioning a failure.
+ */
+static char log_line[128];
+static size_t log_line_len;
+
+static bool log_line_is_wanted(void) {
+  static const char * const keep[] = {
+    "--- Test Case", "--- Result", "=== Test Sequence", "Final result",
+    "*** ChibiOS", "*** Compiled", "--- Port Info", "--- Core Variant", "--- Compiler", "--- Platform",
+    "+++ "
+  };
+  size_t i, j;
+
+  for (i = 0; i < sizeof keep / sizeof keep[0]; i++) {
+    for (j = 0; keep[i][j] != '\0'; j++) {
+      if ((j >= log_line_len) || (log_line[j] != keep[i][j])) {
+        break;
+      }
+    }
+    if (keep[i][j] == '\0') {
+      return true;
+    }
+  }
+  for (i = 0; i + 4 <= log_line_len; i++) {
+    if ((log_line[i] == 'F') && (log_line[i + 1] == 'A') &&
+        (log_line[i + 2] == 'I') && (log_line[i + 3] == 'L')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void log_char(uint8_t b) {
+  size_t i;
+
+  if (b == (uint8_t)'\r') {
+    return;
+  }
+  if (b != (uint8_t)'\n') {
+    if (log_line_len < sizeof log_line) {
+      log_line[log_line_len++] = (char)b;
+    }
+    return;
+  }
+  if (log_line_is_wanted()) {
+    if (test_log.length + log_line_len + 1U <= LOG_SIZE) {
+      for (i = 0; i < log_line_len; i++) {
+        test_log.text[test_log.length++] = log_line[i];
+      }
+      test_log.text[test_log.length++] = '\n';
+    }
+    else {
+      test_log.dropped++;
+    }
+  }
+  log_line_len = 0;
+}
+
+/*
+ * Stream writing on both the RAM log and the serial console.
+ */
+static size_t tee_write(void *ip, const uint8_t *bp, size_t n) {
+  size_t i, done;
+
+  (void)ip;
+  for (i = 0; i < n; i++) {
+    log_char(bp[i]);
+  }
+
+  /* A write on the buffered console transfers what fits in its buffer and
+     returns, waiting only when nothing fits: it is repeated until everything
+     has been taken.*/
+  i = 0;
+  while (i < n) {
+    done = stmWrite(console, bp + i, n - i);
+    if (done == 0U) {
+      break;
+    }
+    i += done;
+  }
+  return i;
+}
+
+static size_t tee_read(void *ip, uint8_t *bp, size_t n) {
+
+  (void)ip;
+  return stmRead(console, bp, n);
+}
+
+static int tee_put(void *ip, uint8_t b) {
+
+  (void)ip;
+  log_char(b);
+  return stmPut(console, b);
+}
+
+static int tee_get(void *ip) {
+
+  (void)ip;
+  return stmGet(console);
+}
+
+static int tee_unget(void *ip, int b) {
+
+  (void)ip;
+  return stmUnget(console, b);
+}
+
+static const struct sequential_stream_vmt tee_vmt = {
+  (size_t)0, tee_write, tee_read, tee_put, tee_get, tee_unget
+};
+
+static BaseSequentialStream tee_stream = {&tee_vmt};
+
+static void print(const char *s) {
+
+  stmWrite(&tee_stream, (const uint8_t *)s, strlen(s));
+}
+
+static void print_u(uint32_t value) {
+  char buf[10];
+  size_t i;
+
+  i = sizeof buf;
+  do {
+    i--;
+    buf[i] = (char)('0' + (char)(value % 10U));
+    value = value / 10U;
+  } while (value > 0U);
+  stmWrite(&tee_stream, (const uint8_t *)&buf[i], sizeof buf - i);
+}
+
+static void print_result(bool ok) {
+
+  print(ok ? " PASS\r\n" : " FAIL\r\n");
+}
+
+/*
+ * Clock tree: the system must be running from the configured source.
+ */
+static void check_clock(void) {
+  uint32_t sws;
+
+  sws = (RCC->CFGR0 & RCC_CFGR0_SWS_Msk) >> RCC_CFGR0_SWS_Pos;
+  print("+++ clock: sysclk ");
+  print_u(halClockGetPointX(CLK_SYSCLK));
+  print(" hclk ");
+  print_u(halClockGetPointX(CLK_HCLK));
+  print(" pclk1 ");
+  print_u(halClockGetPointX(CLK_PCLK1));
+  print(" pclk2 ");
+  print_u(halClockGetPointX(CLK_PCLK2));
+  print(" source ");
+  print_u(sws);
+  print(" flash ");
+  print_u(FLASH->ACTLR & 0x1FU);
+  print_result((sws == (CH32_SW >> RCC_CFGR0_SW_Pos)) &&
+               ((FLASH->ACTLR & 0x1FU) == CH32_FLASHBITS));
+}
+
+/*
+ * Timer clock against the internal low speed oscillator, which is routed
+ * to the capture input of TIM1 channel 1. The oscillator is a 40kHz RC with
+ * a wide tolerance, 30kHz to 50kHz: enough to tell whether the clock tree
+ * really runs at the configured frequency, it is the only clock on the chip
+ * that does not come from the one under test.
+ */
+static void check_lsi(void) {
+  uint32_t i, c0, c1, total, lsi;
+  halcnt_t start;
+  bool ok;
+
+  RCC->RSTSCKR |= RCC_RSTSCKR_LSION;
+  ok = !halRegWaitAllSet32X(&RCC->RSTSCKR, RCC_RSTSCKR_LSIRDY, 100000U, NULL);
+
+  rccEnablePB2(RCC_PB2PCENR_TIM1EN, true);
+  AFIO->PCFR1 |= AFIO_PCFR1_TIM1_CAP_RM;
+  TIM1->CTLR1         = 0U;
+  TIM1->PSC           = 0U;
+  TIM1->ATRLR         = 0xFFFFU;
+  TIM1->CHCTLR1_Input = 1U;                 /* CC1 is an input on TI1.*/
+  TIM1->CCER          = 1U;                 /* Capture on rising edges.*/
+  TIM1->SWEVGR        = 1U;
+  TIM1->CTLR1         = 1U;
+
+  /* Sixteen periods, the first capture is thrown away.*/
+  total = 0U;
+  c0    = 0U;
+  for (i = 0U; ok && (i < 17U); i++) {
+    start = halSftGetCounterX();
+    while ((TIM1->INTFR & 2U) == 0U) {
+      if (!halSftIsCounterWithinX(start, start +
+                                  HAL_SFT_US2CNT(halSftGetCounterFrequencyX(),
+                                                 10000U))) {
+        ok = false;
+        break;
+      }
+    }
+    c1 = TIM1->CHCVR[0] & 0xFFFFU;
+    if (i > 0U) {
+      total += (c1 - c0) & 0xFFFFU;
+    }
+    c0 = c1;
+  }
+  TIM1->CTLR1 = 0U;
+  TIM1->CCER  = 0U;
+  AFIO->PCFR1 &= ~AFIO_PCFR1_TIM1_CAP_RM;
+  rccDisablePB2(RCC_PB2PCENR_TIM1EN);
+
+  lsi = 0U;
+  if (ok && (total > 0U)) {
+    lsi = (uint32_t)(((uint64_t)halClockGetPointX(CLK_PCLK2TIM) * 16U) / total);
+  }
+  print("+++ lsi: ");
+  print_u(total / 16U);
+  print(" timer counts per period, ");
+  print_u(lsi);
+  print(" Hz if the timer clock is ");
+  print_u(halClockGetPointX(CLK_PCLK2TIM));
+  print(", expected 30000..50000");
+  print_result(ok && (lsi >= 30000U) && (lsi <= 50000U));
+}
+
+/*
+ * System tick against the realtime counter.
+ */
+static void check_tick(void) {
+  uint32_t t0, t1, expected;
+  bool ok;
+
+  chThdSleepMilliseconds(1);
+  t0 = chSysGetRealtimeCounterX();
+  chThdSleepMilliseconds(100);
+  t1 = chSysGetRealtimeCounterX();
+  expected = halClockGetPointX(CLK_HCLK) / 10U;
+  ok = ((t1 - t0) > (expected - (expected / 50U))) &&
+       ((t1 - t0) < (expected + (expected / 50U)));
+  print("+++ tick: 100ms sleep took ");
+  print_u(t1 - t0);
+  print(" cycles, expected about ");
+  print_u(expected);
+  print_result(ok);
+}
+
+/*
+ * PAL on a spare pad, PC13: pull resistors, output modes, port writes and
+ * the alternate function selector.
+ */
+static void check_pal(void) {
+  ioline_t line = PAL_LINE(GPIOC, 13U);
+  uint32_t fails, af;
+
+  fails = 0U;
+  palSetLineMode(line, PAL_MODE_INPUT_PULLUP);
+  chThdSleepMilliseconds(2);
+  if (palReadLine(line) != PAL_HIGH) {
+    fails |= 1U;
+  }
+  palSetLineMode(line, PAL_MODE_INPUT_PULLDOWN);
+  chThdSleepMilliseconds(2);
+  if (palReadLine(line) != PAL_LOW) {
+    fails |= 2U;
+  }
+  palSetLine(line);
+  palSetLineMode(line, PAL_MODE_OUTPUT_PUSHPULL);
+  chThdSleepMilliseconds(1);
+  if ((palReadLine(line) != PAL_HIGH) ||
+      ((palReadLatch(GPIOC) & (1U << 13)) == 0U)) {
+    fails |= 4U;
+  }
+  palClearLine(line);
+  chThdSleepMilliseconds(1);
+  if (palReadLine(line) != PAL_LOW) {
+    fails |= 8U;
+  }
+  palToggleLine(line);
+  chThdSleepMilliseconds(1);
+  if (palReadLine(line) != PAL_HIGH) {
+    fails |= 16U;
+  }
+  palWriteGroup(GPIOC, 1U, 13U, 0U);
+  chThdSleepMilliseconds(1);
+  if (palReadLine(line) != PAL_LOW) {
+    fails |= 32U;
+  }
+  palSetLineMode(line, PAL_MODE_ALTERNATE_INPUT(5U) | PAL_CH32_PUPDR_PULLUP);
+  af = (AFIO->GPIO_AFHR2 >> 20) & 15U;
+  if ((af != 5U) || (((GPIOC->CFGHR >> 20) & 15U) != 8U)) {
+    fails |= 64U;
+  }
+  palSetLineMode(line, PAL_MODE_INPUT);
+  af = (AFIO->GPIO_AFHR2 >> 20) & 15U;
+  if ((af != 0U) || (((GPIOC->CFGHR >> 20) & 15U) != 4U)) {
+    fails |= 128U;
+  }
+  print("+++ pal: failed checks mask ");
+  print_u(fails);
+  print_result(fails == 0U);
+}
+
+/*
+ * SIO transmit path and baud rate on USART2, which is not connected to any
+ * pad: a burst of frames is sent using the driver events and the time it
+ * takes is compared with the configured rate. The receive path needs a
+ * signal on a pad, it is exercised by the echo loop at the end of main().
+ */
+#define SIO_CHECK_FRAMES            64U
+#define SIO_CHECK_BAUD              115200U
+
+static void check_sio_tx(void) {
+  static const SIOConfig txcfg = {
+    .baud  = SIO_CHECK_BAUD,
+    .ctlr1 = 0U,
+    .ctlr2 = 0U,
+    .ctlr3 = 0U
+  };
+  uint32_t i, sent, timeouts, t0, t1, expected;
+  msg_t msg;
+  bool ok;
+
+  sent = timeouts = 0U;
+  t0 = t1 = 0U;
+  msg = drvStart(&SIOD2, &txcfg);
+  if (msg == HAL_RET_SUCCESS) {
+    sioWriteEnableFlags(&SIOD2, SIO_EV_TX_NOTFULL | SIO_EV_TX_END);
+    for (i = 0U; i < SIO_CHECK_FRAMES; i++) {
+      if (sioSynchronizeTX(&SIOD2, TIME_MS2I(50)) != MSG_OK) {
+        timeouts++;
+        continue;
+      }
+      chSysLock();
+      if (i == 0U) {
+        t0 = chSysGetRealtimeCounterX();
+      }
+      sioPutX(&SIOD2, (uint_fast16_t)(0x55U ^ i));
+      chSysUnlock();
+      sent++;
+    }
+    if (sioSynchronizeTXEnd(&SIOD2, TIME_MS2I(50)) != MSG_OK) {
+      timeouts++;
+    }
+    t1 = chSysGetRealtimeCounterX();
+    drvStop(&SIOD2);
+  }
+
+  /* Ten bits per frame, frames sent back to back.*/
+  expected = (uint32_t)(((uint64_t)halClockGetPointX(CLK_HCLK) *
+                         SIO_CHECK_FRAMES * 10U) / SIO_CHECK_BAUD);
+  ok = (msg == HAL_RET_SUCCESS) && (sent == SIO_CHECK_FRAMES) &&
+       (timeouts == 0U) &&
+       ((t1 - t0) > (expected - (expected / 33U))) &&
+       ((t1 - t0) < (expected + (expected / 33U)));
+  print("+++ sio tx: sent ");
+  print_u(sent);
+  print(" timeouts ");
+  print_u(timeouts);
+  print(" took ");
+  print_u(t1 - t0);
+  print(" cycles, expected about ");
+  print_u(expected);
+  print_result(ok);
+}
+
+/*
+ * SIO events on USART2: the transmission end is reported once and leaves
+ * the transmitter idle, a configuration change keeps the interrupt sources
+ * of the enabled events.
+ */
+static void check_sio_events(void) {
+  static const SIOConfig cfg1 = {
+    .baud  = SIO_CHECK_BAUD,
+    .ctlr1 = 0U,
+    .ctlr2 = 0U,
+    .ctlr3 = 0U
+  };
+  static const SIOConfig cfg2 = {
+    .baud  = SIO_CHECK_BAUD / 2U,
+    .ctlr1 = 0U,
+    .ctlr2 = 0U,
+    .ctlr3 = 0U
+  };
+  uint32_t fails, brr;
+  msg_t msg;
+
+  fails = 0U;
+  msg = drvStart(&SIOD2, &cfg1);
+  if (msg == HAL_RET_SUCCESS) {
+    sioWriteEnableFlags(&SIOD2, SIO_EV_TX_END | SIO_EV_PARITY_ERR);
+    chThdSleepMilliseconds(2);
+
+    /* Nothing sent yet: no transmission and no end to report.*/
+    if (sioIsTXOngoingX(&SIOD2)) {
+      fails |= 1U;
+    }
+    if ((sioGetAndClearEventsX(&SIOD2, SIO_EV_TX_END) & SIO_EV_TX_END) != 0U) {
+      fails |= 2U;
+    }
+
+    /* One frame.*/
+    chSysLock();
+    sioPutX(&SIOD2, 0x5AU);
+    if (!sioIsTXOngoingX(&SIOD2)) {
+      fails |= 4U;
+    }
+    chSysUnlock();
+    if (sioSynchronizeTXEnd(&SIOD2, TIME_MS2I(50)) != MSG_OK) {
+      fails |= 8U;
+    }
+
+    /* The end is reported once, then the transmitter is idle and waiting
+       for the end again returns at once.*/
+    if ((sioGetAndClearEventsX(&SIOD2, SIO_EV_TX_END) & SIO_EV_TX_END) == 0U) {
+      fails |= 16U;
+    }
+    if ((sioGetAndClearEventsX(&SIOD2, SIO_EV_TX_END) & SIO_EV_TX_END) != 0U) {
+      fails |= 32U;
+    }
+    if (sioIsTXOngoingX(&SIOD2)) {
+      fails |= 64U;
+    }
+    if (sioSynchronizeTXEnd(&SIOD2, TIME_MS2I(50)) != MSG_OK) {
+      fails |= 128U;
+    }
+
+    /* Configuration change while running.*/
+    if ((USART2->CTLR1 & USART_CTLR1_PEIE) == 0U) {
+      fails |= 256U;
+    }
+    msg = drvStart(&SIOD2, &cfg2);
+    brr = (halClockGetPointX(CLK_PCLK1) + (cfg2.baud / 2U)) / cfg2.baud;
+    if ((msg != HAL_RET_SUCCESS) || (USART2->BRR != brr)) {
+      fails |= 512U;
+    }
+    if ((USART2->CTLR1 & USART_CTLR1_PEIE) == 0U) {
+      fails |= 1024U;
+    }
+    drvStop(&SIOD2);
+  }
+  else {
+    fails |= 0x80000000U;
+  }
+
+  print("+++ sio events: failed checks mask ");
+  print_u(fails);
+  print_result(fails == 0U);
+}
+
+/*
+ * Ticks served late: the tick interrupt is held off for five and a half
+ * periods, the system time must not fall behind the realtime counter.
+ */
+static void check_tick_late(void) {
+  uint32_t period, c0, c1, ticks, periods;
+  systime_t t0, t1;
+
+  period = halClockGetPointX(CLK_HCLK) / CH_CFG_ST_FREQUENCY;
+  chThdSleep(1);
+  chSysLock();
+  t0 = chVTGetSystemTimeX();
+  c0 = chSysGetRealtimeCounterX();
+  while ((chSysGetRealtimeCounterX() - c0) < ((period * 11U) / 2U)) {
+  }
+  chSysUnlock();
+  chThdSleep(10);
+  chSysLock();
+  t1 = chVTGetSystemTimeX();
+  c1 = chSysGetRealtimeCounterX();
+  chSysUnlock();
+
+  ticks   = (uint32_t)chTimeDiffX(t0, t1);
+  periods = (c1 - c0) / period;
+  print("+++ late tick: ");
+  print_u(ticks);
+  print(" ticks in ");
+  print_u(periods);
+  print(" tick periods");
+  print_result((ticks == periods) || ((ticks + 1U) == periods) ||
+               (ticks == (periods + 1U)));
+}
+
+/*
+ * Receiver idle notification on the console USART, without the buffering
+ * layer: a thread waits for the line to go idle with nobody reading, the
+ * first byte sent by the test tool must wake it up when the line is quiet
+ * again. The byte is then echoed, as the echo loop would have done, and the
+ * console restarted. The result goes in the log header, the console is not
+ * available here.
+ */
+static void check_sio_rx_idle(void) {
+  uint32_t result;
+  msg_t msg;
+
+  drvStop(&bsio1);
+  result = 0x80U;
+  if (drvStart(&SIOD1, NULL) == HAL_RET_SUCCESS) {
+    msg = sioSynchronizeRXIdle(&SIOD1, TIME_S2I(10));
+    result |= (msg == MSG_OK) ? 1U : 2U;
+    if (msg == MSG_OK) {
+      chSysLock();
+      if (!sioIsRXEmptyX(&SIOD1)) {
+        uint8_t c = (uint8_t)sioGetX(&SIOD1);
+
+        result |= 4U | ((uint32_t)c << 8);
+        test_log.reserved++;
+        test_log.csr_flags = (test_log.csr_flags * 31U) + (uint32_t)c;
+        sioPutX(&SIOD1, (uint_fast16_t)c);
+      }
+      chSysUnlock();
+      (void)sioSynchronizeTXEnd(&SIOD1, TIME_MS2I(20));
+    }
+    drvStop(&SIOD1);
+  }
+  test_log.matrix_nested = result;
+  msg = drvStart(&bsio1, NULL);
+  chDbgAssert(msg == HAL_RET_SUCCESS, "buffered SIO restart failed");
+}
+
+/*
+ * LED blinker thread.
+ */
+static THD_WORKING_AREA(waThread1, 256);
+static THD_FUNCTION(Thread1, arg) {
+
+  (void)arg;
+  chRegSetThreadName("blinker");
+  while (true) {
+    palToggleLine(LINE_LED1);
+    chThdSleepMilliseconds(250);
+  }
+}
+
+/*
+ * Records why the system stopped, called by chSysHalt() through the
+ * CH_CFG_SYSTEM_HALT_HOOK defined in chconf.h.
+ */
+void test_halt_hook(const char *reason) {
+
+  test_log.halt_reason = reason;
+  test_log.status = 2U;
+}
+
+/*
+ * Application entry point.
+ */
+int main(void) {
+  msg_t msg;
+
+  memset((void *)&test_log, 0, 128U);
+  test_log.magic = LOG_MAGIC;
+
+  /*
+   * System initializations.
+   * - HAL initialization, this also initializes the configured device drivers
+   *   and performs the board-specific initializations.
+   * - Kernel initialization, the main() function becomes a thread and the
+   *   RTOS is active.
+   */
+  halInit();
+  chSysInit();
+
+  /*
+   * Activates the console buffered SIO driver using the default
+   * configuration.
+   */
+  bsioObjectInit(&bsio1, &SIOD1, rxbuf, sizeof rxbuf, txbuf, sizeof txbuf);
+  msg = drvStart(&bsio1, NULL);
+  chDbgAssert(msg == HAL_RET_SUCCESS, "buffered SIO start failed");
+  console = (BaseSequentialStream *)&bsio1.chn;
+
+  /* Leaves time for a debug probe to finish talking to the chip after a
+     reset before anything interesting happens.*/
+  chThdSleepMilliseconds(500);
+
+  print("\r\n+++ " BOARD_NAME " -- " PLATFORM_NAME " -- ChibiOS/RT "
+        CH_KERNEL_VERSION "\r\n");
+  check_clock();
+  check_lsi();
+  check_tick();
+  check_pal();
+  check_sio_tx();
+  check_sio_events();
+  check_tick_late();
+
+  chThdCreateStatic(waThread1, sizeof waThread1, NORMALPRIO + 1, Thread1,
+                    NULL);
+
+  /* The test suites, skipped when DEMO_QUICK is defined at build time in
+     order to get to the echo loop at once.*/
+#if !defined(DEMO_QUICK)
+  test_log.rt_failed    = (uint32_t)test_execute(&tee_stream, &rt_test_suite);
+  test_log.oslib_failed = (uint32_t)test_execute(&tee_stream,
+                                                 &oslib_test_suite);
+#endif
+  print("+++ done\r\n");
+  chThdSleepMilliseconds(100);
+
+  /* The log is complete, a probe can read it from now on: reading it
+     disturbs the program, which only matters to the echo loop below.*/
+  test_log.status = 1U;
+
+  check_sio_rx_idle();
+
+  /* Echo of whatever is received on the console. The event flags of the
+     console, receive errors among them, are accumulated for a test tool
+     that sends malformed frames on purpose.*/
+  chEvtRegisterMaskWithFlags(&bsio1.event, &console_listener, EVENT_MASK(0),
+                             (eventflags_t)-1);
+  while (true) {
+    eventflags_t flags;
+    uint8_t c;
+
+    if (stmRead(console, &c, 1U) == 1U) {
+      flags = chEvtGetAndClearFlags(&console_listener);
+      test_log.nest_levels |= (uint32_t)flags;
+      if ((flags & (CHN_FL_PARITY_ERR | CHN_FL_FRAMING_ERR | CHN_FL_NOISE_ERR |
+                    CHN_FL_OVERRUN_ERR | CHN_FL_RX_BREAK)) != 0U) {
+        test_log.pend_order++;
+      }
+      /* Count and order-sensitive checksum of what was received, for a
+         test tool to compare with what it sent.*/
+      test_log.reserved++;
+      test_log.csr_flags = (test_log.csr_flags * 31U) + (uint32_t)c;
+      (void)stmPut(console, c);
+    }
+  }
+}
