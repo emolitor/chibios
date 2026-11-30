@@ -176,6 +176,9 @@ static void usart_enable_rx_irqs(SIODriver *siop) {
 
 static inline void usart_enable_tx_irq(SIODriver *siop) {
 
+  /* The data register has been filled: the next time it is empty is a new
+     event.*/
+  siop->delivered &= ~USART_STATR_TXE;
   if ((siop->enabled & SIO_EV_TX_NOTFULL) != 0U) {
     siop->usart->CTLR1 |= USART_CTLR1_TXEIE;
   }
@@ -635,7 +638,8 @@ void sio_lld_update_enable_flags(SIODriver *siop) {
   ctlr1 &= ~(__sio_reloc_field(quiet, USART_STATR_RXNE_Msk, USART_STATR_RXNE_Pos, USART_CTLR1_RXNEIE_Pos) |
              __sio_reloc_field(quiet, USART_STATR_IDLE_Msk, USART_STATR_IDLE_Pos, USART_CTLR1_IDLEIE_Pos) |
              __sio_reloc_field(quiet, USART_STATR_PE_Msk,   USART_STATR_PE_Pos,   USART_CTLR1_PEIE_Pos)   |
-             __sio_reloc_field(quiet, USART_STATR_TC_Msk,   USART_STATR_TC_Pos,   USART_CTLR1_TCIE_Pos));
+             __sio_reloc_field(quiet, USART_STATR_TC_Msk,   USART_STATR_TC_Pos,   USART_CTLR1_TCIE_Pos)   |
+             __sio_reloc_field(quiet, USART_STATR_TXE_Msk,  USART_STATR_TXE_Pos,  USART_CTLR1_TXEIE_Pos));
   ctlr2 &= ~__sio_reloc_field(quiet, USART_STATR_LBD_Msk,  USART_STATR_LBD_Pos,  USART_CTLR2_LBDIE_Pos);
 
   /* Setting up the operation.*/
@@ -1035,8 +1039,11 @@ void sio_lld_serve_interrupt(SIODriver *siop) {
     /* TX FIFO is non-full.*/
     if ((statr & USART_STATR_TXE) != 0U) {
 
-      /* Interrupt source disabled.*/
+      /* Interrupt source disabled, until the data register is filled
+         again: an empty register that has been notified is not notified
+         again by enabling the event.*/
       ctlr1 &= ~USART_CTLR1_TXEIE;
+      siop->delivered |= USART_STATR_TXE;
 
       /* Waiting thread woken, if any.*/
       __sio_wakeup_tx(siop);
