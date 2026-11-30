@@ -121,8 +121,20 @@ void st_lld_serve_interrupt(void) {
 
   /* The match is acknowledged before the next one is armed, so that a
      match on the new compare value is never cleared. The other bits of
-     the register are not owned by this driver.*/
+     the register are not owned by this driver: the software interrupt
+     request is one of them, and in the advanced mode a fast interrupt
+     handler could set it between the read and the write.*/
+#if RISCV_QINGKE_SIMPLIFIED_PRIORITY == FALSE
+  {
+    uint32_t mstatus;
+
+    __asm__ volatile ("csrrci %0, mstatus, 8" : "=r" (mstatus) : : "memory");
+    QINGKE_STK(QINGKE_STK_SR) = QINGKE_STK(QINGKE_STK_SR) & ~ST_SR_CNTIF;
+    __asm__ volatile ("csrs mstatus, %0" : : "r" (mstatus & 8U) : "memory");
+  }
+#else
   QINGKE_STK(QINGKE_STK_SR) = QINGKE_STK(QINGKE_STK_SR) & ~ST_SR_CNTIF;
+#endif
 
   /* Every deadline that is behind the counter, or too close to it to be
      sure of the match, is a tick to be served now. The loop is left with

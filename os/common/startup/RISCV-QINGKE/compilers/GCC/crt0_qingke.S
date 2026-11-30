@@ -72,8 +72,8 @@
 #define CRT0_INESTCR_INIT                   0
 #endif
 
-/* The kernel port currently implements the baseline mode only: its interrupt
-   entry relies on hardware stacking and nesting being off.*/
+/* The kernel port starts in the baseline mode, hardware stacking and nesting
+   off; its initialization switches them on in the advanced mode.*/
 #if (CRT0_INTSYSCR_INIT != 0) || (CRT0_INESTCR_INIT != 0)
 #error "RISCV-QINGKE port requires CRT0_INTSYSCR_INIT == 0 and CRT0_INESTCR_INIT == 0"
 #endif
@@ -166,6 +166,11 @@ _crt0_entry:
                    there while a thread is running. */
                 la      t0, __main_stack_end__
                 csrw    mscratch, t0
+
+                /* No interrupt threshold, as after a reset: a boot loader
+                   could have left one. */
+                li      t0, 0xE000E040          /* PFIC ITHRESDR */
+                sw      zero, 0(t0)
 
                 /* All interrupt priorities default to the lowest level, the
                    reset value is the highest one. */
