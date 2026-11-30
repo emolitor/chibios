@@ -128,9 +128,10 @@
  *          served and when a packet is made ready, so the counter tells how
  *          many times a packet was late, not how many NAKs were sent, and
  *          an endpoint that is never used is never counted. It is meant for
- *          measurements of a periodic endpoint: a polling interval without
- *          a packet and without a count is one in which the host did not
- *          ask.
+ *          measurements of a periodic endpoint. The count is a lower bound:
+ *          the flag is cleared by the writes of the control register, a NAK
+ *          sent between the driver looking at the flag and its next write
+ *          of the register is not counted.
  */
 #if !defined(CH32_USB_USBHS_NAK_STATISTICS) || defined(__DOXYGEN__)
 #define CH32_USB_USBHS_NAK_STATISTICS       FALSE
@@ -348,45 +349,6 @@ typedef struct {
  */
 #define usb_lld_is_high_speed(usbp) ((usbp)->high_speed)
 
-/**
- * @brief   Connects the USB device.
- * @note    The device attaches to the bus when the link layer leaves the
- *          reset state.
- *
- * @api
- */
-#if !defined(usb_lld_connect_bus)
-#define usb_lld_connect_bus(usbp)                                           \
-  do {                                                                      \
-    /* A stopped driver is detached and its controller is not clocked.*/    \
-    if ((usbp)->state != HAL_DRV_STATE_STOP) {                              \
-      (usbp)->usbhs->CTRL = (uint8_t)(((usbp)->usbhs->CTRL &                \
-                                       ~USBHS_CTRL_RST_LINK) |              \
-                                      USBHS_CTRL_DEV_EN);                   \
-    }                                                                       \
-  } while (false)
-#endif
-
-/**
- * @brief   Disconnect the USB device.
- * @note    The link layer is held in reset. Clearing the device enable bit
- *          is not enough: the host still sees a device, one that does not
- *          answer, and the controller reports a suspended bus.
- *
- * @api
- */
-#if !defined(usb_lld_disconnect_bus)
-#define usb_lld_disconnect_bus(usbp)                                        \
-  do {                                                                      \
-    /* A stopped driver is detached and its controller is not clocked.*/    \
-    if ((usbp)->state != HAL_DRV_STATE_STOP) {                              \
-      (usbp)->usbhs->CTRL = (uint8_t)(((usbp)->usbhs->CTRL &                \
-                                       ~USBHS_CTRL_DEV_EN) |                \
-                                      USBHS_CTRL_RST_LINK);                 \
-    }                                                                       \
-  } while (false)
-#endif
-
 #if (CH32_USB_USBHS_HIGH_SPEED == TRUE) || defined(__DOXYGEN__)
 /**
  * @brief   Checks whether a test mode can be entered.
@@ -450,7 +412,7 @@ extern hal_usb_driver_c USBD1;
 #endif
 
 #if (USB_USE_CONFIGURATIONS == TRUE) && !defined(__DOXYGEN__)
-extern usb_configurations_t usb_configurations;
+extern struct usb_configurations usb_configurations;
 #endif
 
 #ifdef __cplusplus
@@ -477,6 +439,8 @@ extern "C" {
   void usb_lld_clear_out(hal_usb_driver_c *usbp, usbep_t ep);
   void usb_lld_clear_in(hal_usb_driver_c *usbp, usbep_t ep);
   void usb_lld_serve_interrupt(hal_usb_driver_c *usbp);
+  void usb_lld_connect_bus(hal_usb_driver_c *usbp);
+  void usb_lld_disconnect_bus(hal_usb_driver_c *usbp);
 #if CH32_USB_USBHS_HIGH_SPEED == TRUE
   void usb_lld_enter_test_mode(hal_usb_driver_c *usbp, uint8_t selector);
 #endif

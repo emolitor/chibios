@@ -960,6 +960,11 @@ void usb_lld_init_endpoint(hal_usb_driver_c *usbp, usbep_t ep) {
   outsize = (outsize + 3U) & ~(size_t)3U;
   if (failed ||
       ((insize + outsize) > (sizeof ep_buffers - (size_t)usbp->noffset))) {
+    /* The device leaves the bus and the controller is silenced before the
+       failure is reported, as _usb_error_i() requires. The driver has to
+       be stopped and started again.*/
+    u->INT_EN = 0U;
+    u->CTRL   = (uint8_t)((u->CTRL & ~USBHS_CTRL_DEV_EN) | USBHS_CTRL_RST_LINK);
     usb_withdraw_packets(usbp);
     _usb_error_i(usbp);
     return;
@@ -1283,6 +1288,80 @@ void usb_lld_clear_in(hal_usb_driver_c *usbp, usbep_t ep) {
   }
 }
 
+/**
+ * @brief   Checks if the bus can be attached to or detached from.
+ * @details Not while the controller is stopped or being started or stopped,
+ *          not after a failure, which has detached the device for good, and
+ *          not in a test mode, which the link layer reset would disturb.
+ *
+ * @param[in] usbp      pointer to the @p hal_usb_driver_c object
+ * @return              The check result.
+ */
+static bool usb_bus_is_switchable(hal_usb_driver_c *usbp) {
+
+  return (bool)((usbp->state != HAL_DRV_STATE_UNINIT) &&
+                (usbp->state != HAL_DRV_STATE_STOP) &&
+                (usbp->state != HAL_DRV_STATE_STOPPING) &&
+                (usbp->state != HAL_DRV_STATE_STARTING) &&
+                (usbp->state != USB_ERROR) &&
+                !usb_lld_in_test_mode(usbp));
+}
+
+/**
+ * @brief   Connects the USB device.
+ * @note    The device attaches to the bus when the link layer leaves the
+ *          reset state.
+ * @note    Nothing is done while the driver is stopped, after a failure and
+ *          in a test mode.
+ *
+ * @param[in] usbp      pointer to the @p hal_usb_driver_c object
+ *
+ * @notapi
+ */
+void usb_lld_connect_bus(hal_usb_driver_c *usbp) {
+  wch_usbhs_t *u = usbp->usbhs;
+  syssts_t sts;
+
+  sts = chSysGetStatusAndLockX();
+  if (usb_bus_is_switchable(usbp)) {
+    u->CTRL = (uint8_t)((u->CTRL & ~USBHS_CTRL_RST_LINK) | USBHS_CTRL_DEV_EN);
+  }
+  chSysRestoreStatusX(sts);
+}
+
+/**
+ * @brief   Disconnects the USB device.
+ * @details The link layer is held in reset. Clearing the device enable bit
+ *          is not enough: the host still sees a device, one that does not
+ *          answer, and the controller reports a suspended bus.
+ * @note    The upper layer is not told, as with any other driver: its state
+ *          does not change and a transfer in progress stays pending until
+ *          the host resets the bus after the next attach, or the driver is
+ *          stopped. Nothing is left to be exchanged on its behalf, and the
+ *          speed of the link is unknown again.
+ * @note    Nothing is done while the driver is stopped, after a failure and
+ *          in a test mode.
+ *
+ * @param[in] usbp      pointer to the @p hal_usb_driver_c object
+ *
+ * @notapi
+ */
+void usb_lld_disconnect_bus(hal_usb_driver_c *usbp) {
+  wch_usbhs_t *u = usbp->usbhs;
+  syssts_t sts;
+
+  sts = chSysGetStatusAndLockX();
+  if (usb_bus_is_switchable(usbp)) {
+    u->CTRL = (uint8_t)((u->CTRL & ~USBHS_CTRL_DEV_EN) | USBHS_CTRL_RST_LINK);
+    usb_withdraw_packets(usbp);
+    usbp->suspended  = false;
+    usbp->link_ready = false;
+    usbp->high_speed = false;
+    u->INT_FG = (uint8_t)(USBHS_INT_SUSPEND | USBHS_INT_LINK_RDY);
+  }
+  chSysRestoreStatusX(sts);
+}
+
 #if (CH32_USB_USBHS_HIGH_SPEED == TRUE) || defined(__DOXYGEN__)
 /**
  * @brief   Enters a test mode.
@@ -1293,7 +1372,8 @@ void usb_lld_clear_in(hal_usb_driver_c *usbp, usbep_t ep) {
  *          start a transfer or that enable, disable, stall or clear an
  *          endpoint leave the controller alone from here on. The test
  *          packet uses the transmit registers of endpoint 4, whatever the
- *          application does with that endpoint.
+ *          application does with that endpoint. Connecting and
+ *          disconnecting do nothing either.
  * @note    The upper layer is not told: the driver state does not change
  *          and a transfer in progress, or started later, stays pending
  *          until the driver is stopped.
