@@ -147,6 +147,20 @@ static uint8_t ep0_snapshot[EP0_MAX_SIZE];
  */
 static uint32_t ep_buffers[CH32_USB_USBHS_BUFFERS_SIZE / 4U];
 
+#if (CH32_USB_USBHS_HIGH_SPEED == TRUE) || defined(__DOXYGEN__)
+/**
+ * @brief   Payload of the test packet, USB 2.0 specification 7.1.20.
+ */
+static const uint8_t usb_test_packet[53] = {
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA,
+  0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE,
+  0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+  0x7F, 0xBF, 0xDF, 0xEF, 0xF7, 0xFB, 0xFD,
+  0xFC, 0x7E, 0xBF, 0xDF, 0xEF, 0xF7, 0xFB, 0xFD, 0x7E
+};
+#endif
+
 /*===========================================================================*/
 /* Driver local functions.                                                   */
 /*===========================================================================*/
@@ -684,6 +698,7 @@ msg_t usb_lld_start(hal_usb_driver_c *usbp) {
                                     USBHS_CTRL_PHY_SUSPENDM);
     u->INT_EN           = 0U;
     u->INT_FG           = 0xFFU;
+    u->TEST_MODE        = 0U;
     u->UEP_TX_EN        = 0U;
     u->UEP_RX_EN        = 0U;
     u->UEP_T_TOG_AUTO   = 0U;
@@ -739,6 +754,8 @@ void usb_lld_stop(hal_usb_driver_c *usbp) {
       u->INT_EN = 0U;
       pficDisableVector(CH32_USBHS_NUMBER);
       u->INT_FG = 0xFFU;
+      /* A test mode, if one was entered, ends here.*/
+      u->TEST_MODE = 0U;
       u->CTRL   = (uint8_t)(USBHS_CTRL_RST_SIE | USBHS_CTRL_RST_LINK);
       rccDisableUSBHS();
       ch32_usbhs_pll_disable();
@@ -1214,6 +1231,46 @@ void usb_lld_clear_in(hal_usb_driver_c *usbp, usbep_t ep) {
                                    USBHS_EP_TOG_DATA0 | USBHS_EP_RES_NAK);
   }
 }
+
+#if (CH32_USB_USBHS_HIGH_SPEED == TRUE) || defined(__DOXYGEN__)
+/**
+ * @brief   Enters a test mode.
+ * @note    The controller does not operate as a device any more: the mode
+ *          is left by a power cycle or by stopping the driver.
+ *
+ * @param[in] usbp      pointer to the @p hal_usb_driver_c object
+ * @param[in] selector  test mode selector, checked by
+ *                      @p usb_lld_check_test_mode()
+ *
+ * @notapi
+ */
+void usb_lld_enter_test_mode(hal_usb_driver_c *usbp, uint8_t selector) {
+  wch_usbhs_t *u = usbp->usbhs;
+
+  switch (selector) {
+  case USB_TEST_MODE_J:
+    u->TEST_MODE = (uint8_t)(USBHS_TEST_MODE_EN | USBHS_TEST_MODE_J);
+    break;
+  case USB_TEST_MODE_K:
+    u->TEST_MODE = (uint8_t)(USBHS_TEST_MODE_EN | USBHS_TEST_MODE_K);
+    break;
+  case USB_TEST_MODE_SE0_NAK:
+    u->TEST_MODE = (uint8_t)(USBHS_TEST_MODE_EN | USBHS_TEST_MODE_SE0_NAK);
+    break;
+  case USB_TEST_MODE_PACKET:
+    /* The controller sends what the IN direction of endpoint 4 points to.
+       The packet is placed in the buffers pool, which has no other use
+       from here on.*/
+    memcpy(ep_buffers, usb_test_packet, sizeof usb_test_packet);
+    u->UEP_TX_DMA[3] = (uint32_t)ep_buffers;
+    u->UEP[4].T_LEN  = (uint16_t)sizeof usb_test_packet;
+    u->TEST_MODE = (uint8_t)(USBHS_TEST_MODE_EN | USBHS_TEST_MODE_PKT);
+    break;
+  default:
+    break;
+  }
+}
+#endif
 
 /**
  * @brief   USB interrupt service routine.

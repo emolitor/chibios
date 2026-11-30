@@ -38,6 +38,13 @@
 #define STATS_MAGIC             0x48494431U     /* "HID1" */
 #define STATS_SECONDS           24U
 
+/* Test mode to enter after the measurement, a selector of the USB 2.0
+   specification from 1 to 4, for a look at the lines with an instrument.
+   Not defined: none.*/
+#if defined(HID_TEST_MODE)
+uint32_t hid_test_mode[2];      /* Selector accepted, TEST_MODE register.*/
+#endif
+
 /* Time left to the host after it has started polling, before measuring. A
    host that has just met a new device is busy for a while.*/
 #if !defined(HID_SETTLE_MS)
@@ -630,6 +637,20 @@ int main(void) {
     chSysUnlock();
   }
   measuring = false;
+
+#if defined(HID_TEST_MODE)
+  /* A host that sends SET_FEATURE(TEST_MODE) is a compliance test set-up:
+     here the entry points of the driver are called as the request handler
+     does, with the selector given at build time, and what they did is left
+     for the debugger.*/
+  chSysLock();
+  hid_test_mode[0] = usb_lld_check_test_mode(&USBD1, HID_TEST_MODE) ? 1U : 0U;
+  if (hid_test_mode[0] != 0U) {
+    usb_lld_set_test_mode(&USBD1, HID_TEST_MODE);
+  }
+  hid_test_mode[1] = USBD1.usbhs->TEST_MODE;
+  chSysUnlock();
+#endif
 
   /* The results are complete, the device keeps running.*/
   hid_stats.status = 1U;

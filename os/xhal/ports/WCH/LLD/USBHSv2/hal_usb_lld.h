@@ -185,6 +185,11 @@
 #error "CH32_USB_USBHS_BUFFERS_SIZE must be a multiple of four"
 #endif
 
+/* The test packet of the high speed test modes is sent from the pool.*/
+#if (CH32_USB_USBHS_HIGH_SPEED == TRUE) && (CH32_USB_USBHS_BUFFERS_SIZE < 56U)
+#error "CH32_USB_USBHS_BUFFERS_SIZE too small for the high speed test packet"
+#endif
+
 /*===========================================================================*/
 /* Driver data structures and types.                                         */
 /*===========================================================================*/
@@ -365,6 +370,36 @@ typedef struct {
   } while (false)
 #endif
 
+#if (CH32_USB_USBHS_HIGH_SPEED == TRUE) || defined(__DOXYGEN__)
+/**
+ * @brief   Checks whether a test mode can be entered.
+ * @details The test modes exist on a high speed link only, the speed is the
+ *          negotiated one: the controller falls back to full speed when the
+ *          host does not support the high one.
+ *
+ * @param[in] usbp      pointer to the @p hal_usb_driver_c object
+ * @param[in] selector  test mode selector
+ * @return              The test mode availability.
+ *
+ * @notapi
+ */
+#define usb_lld_check_test_mode(usbp, selector)                             \
+  ((usbp)->link_ready && (usbp)->high_speed &&                              \
+   ((selector) >= USB_TEST_MODE_J) && ((selector) <= USB_TEST_MODE_PACKET))
+
+/**
+ * @brief   Enters a test mode.
+ * @note    A test mode is left by a power cycle or by stopping the driver.
+ *
+ * @param[in] usbp      pointer to the @p hal_usb_driver_c object
+ * @param[in] selector  test mode selector
+ *
+ * @notapi
+ */
+#define usb_lld_set_test_mode(usbp, selector)                               \
+  usb_lld_enter_test_mode(usbp, selector)
+#endif
+
 /**
  * @brief   Start of host wake-up procedure.
  * @note    The controller drives the resume signalling and clears the bit
@@ -413,6 +448,9 @@ extern "C" {
   void usb_lld_clear_out(hal_usb_driver_c *usbp, usbep_t ep);
   void usb_lld_clear_in(hal_usb_driver_c *usbp, usbep_t ep);
   void usb_lld_serve_interrupt(hal_usb_driver_c *usbp);
+#if CH32_USB_USBHS_HIGH_SPEED == TRUE
+  void usb_lld_enter_test_mode(hal_usb_driver_c *usbp, uint8_t selector);
+#endif
 #ifdef __cplusplus
 }
 #endif

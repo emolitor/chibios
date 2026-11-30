@@ -163,6 +163,19 @@ typedef struct {
 /** @} */
 
 /**
+ * @name    TEST_MODE register bits definitions
+ * @note    The test packet is sent as DATA0 from the buffer and with the
+ *          size of the IN direction of endpoint 4.
+ * @{
+ */
+#define USBHS_TEST_MODE_J               (1U << 0)   /**< Test_J.            */
+#define USBHS_TEST_MODE_K               (1U << 1)   /**< Test_K.            */
+#define USBHS_TEST_MODE_PKT             (1U << 2)   /**< Test_Packet.       */
+#define USBHS_TEST_MODE_SE0_NAK         (1U << 3)   /**< Test_SE0_NAK.      */
+#define USBHS_TEST_MODE_EN              (1U << 7)   /**< Test mode enable.  */
+/** @} */
+
+/**
  * @name    TX_CTRL and RX_CTRL registers bits definitions
  * @note    The DONE and NAK_ACT flags are cleared by writing zero, writing
  *          one leaves them unchanged. Every write of these registers that
