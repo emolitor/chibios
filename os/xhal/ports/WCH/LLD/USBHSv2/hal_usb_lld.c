@@ -752,9 +752,10 @@ msg_t usb_lld_start(hal_usb_driver_c *usbp) {
     u->INT_EN |= (uint8_t)USBHS_INT_DEFAULT;
     pficEnableVector(CH32_USBHS_NUMBER, CH32_IRQ_USBHS_PRIORITY);
 
-    /* The link is released, the device is attached to the bus when the
-       application asks for it.*/
-    u->CTRL = (uint8_t)(USBHS_CTRL_DMA_EN | USBHS_CTRL_PHY_SUSPENDM);
+    /* The link stays in reset: releasing it is what attaches the device
+       to the bus, which the application asks for with usbConnectBus().*/
+    u->CTRL = (uint8_t)(USBHS_CTRL_RST_LINK | USBHS_CTRL_DMA_EN |
+                        USBHS_CTRL_PHY_SUSPENDM);
   }
 #endif
   else {

@@ -350,6 +350,8 @@ typedef struct {
 
 /**
  * @brief   Connects the USB device.
+ * @note    The device attaches to the bus when the link layer leaves the
+ *          reset state.
  *
  * @api
  */
@@ -358,13 +360,18 @@ typedef struct {
   do {                                                                      \
     /* A stopped driver is detached and its controller is not clocked.*/    \
     if ((usbp)->state != HAL_DRV_STATE_STOP) {                              \
-      (usbp)->usbhs->CTRL |= USBHS_CTRL_DEV_EN;                             \
+      (usbp)->usbhs->CTRL = (uint8_t)(((usbp)->usbhs->CTRL &                \
+                                       ~USBHS_CTRL_RST_LINK) |              \
+                                      USBHS_CTRL_DEV_EN);                   \
     }                                                                       \
   } while (false)
 #endif
 
 /**
  * @brief   Disconnect the USB device.
+ * @note    The link layer is held in reset. Clearing the device enable bit
+ *          is not enough: the host still sees a device, one that does not
+ *          answer, and the controller reports a suspended bus.
  *
  * @api
  */
@@ -373,7 +380,9 @@ typedef struct {
   do {                                                                      \
     /* A stopped driver is detached and its controller is not clocked.*/    \
     if ((usbp)->state != HAL_DRV_STATE_STOP) {                              \
-      (usbp)->usbhs->CTRL &= (uint8_t)~USBHS_CTRL_DEV_EN;                   \
+      (usbp)->usbhs->CTRL = (uint8_t)(((usbp)->usbhs->CTRL &                \
+                                       ~USBHS_CTRL_DEV_EN) |                \
+                                      USBHS_CTRL_RST_LINK);                 \
     }                                                                       \
   } while (false)
 #endif
