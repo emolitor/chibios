@@ -115,8 +115,9 @@
  *          kernel.<br>
  *          When @p FALSE the port runs in its advanced mode: hardware
  *          stacking and nesting are on, the kernel lock is the PFIC priority
- *          threshold and the interrupts of the fast class are never masked
- *          by the kernel.
+ *          threshold and the interrupts of the fast class are not masked by
+ *          it. They are closed only for the few instructions that restore
+ *          the context of a thread at the end of a preemption.
  */
 #if !defined(RISCV_QINGKE_SIMPLIFIED_PRIORITY) || defined(__DOXYGEN__)
 #define RISCV_QINGKE_SIMPLIFIED_PRIORITY TRUE
@@ -278,7 +279,7 @@
  * @details With one preemption bit the priorities 0x80 and 0xC0 form the
  *          kernel class, masked by this threshold, the priorities 0x00 and
  *          0x40 form the fast class, which preempts the kernel class and is
- *          never masked.
+ *          not masked by the kernel lock.
  */
 #define RISCV_QINGKE_KERNEL_THRESHOLD   0x80
 
