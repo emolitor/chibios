@@ -159,6 +159,8 @@ typedef struct {
  * @{
  */
 #define USBHS_FRAME_NO_MASK             0x07FFU     /**< Frame number.      */
+#define USBHS_BUS_DP_ST                 (1U << 2)   /**< D+ line state.     */
+#define USBHS_BUS_DM_ST                 (1U << 3)   /**< D- line state.     */
 #define USBHS_WAKE_CTRL_REMOTE_WKUP     (1U << 0)   /**< Remote wakeup.     */
 /** @} */
 

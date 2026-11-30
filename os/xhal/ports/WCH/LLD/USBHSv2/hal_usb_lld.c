@@ -159,6 +159,13 @@ static const uint8_t usb_test_packet[53] = {
   0x7F, 0xBF, 0xDF, 0xEF, 0xF7, 0xFB, 0xFD,
   0xFC, 0x7E, 0xBF, 0xDF, 0xEF, 0xF7, 0xFB, 0xFD, 0x7E
 };
+
+/**
+ * @brief   Buffer the test packet is sent from.
+ * @note    The controller takes the packet from RAM. The buffers pool is
+ *          not used: its content belongs to the endpoints.
+ */
+static uint32_t test_packet_buffer[(sizeof usb_test_packet + 3U) / 4U];
 #endif
 
 /*===========================================================================*/
@@ -255,6 +262,12 @@ static void usb_prepare_in(hal_usb_driver_c *usbp, usbep_t ep) {
   size_t n;
   uint8_t pid;
 
+  /* In a test mode nothing is exchanged any more, the transfer stays
+     pending.*/
+  if (usb_lld_in_test_mode(usbp)) {
+    return;
+  }
+
   /* A new SETUP packet supersedes whatever endpoint zero was doing, the
      packet is in the buffer that this function would overwrite.*/
   if ((ep == 0U) && usb_setup_is_latched(u)) {
@@ -311,6 +324,12 @@ static void usb_prepare_in(hal_usb_driver_c *usbp, usbep_t ep) {
 static void usb_prepare_out(hal_usb_driver_c *usbp, usbep_t ep) {
   wch_usbhs_t *u = usbp->usbhs;
   wch_usbhs_ep_side_t *sidep = &usbp->epd[ep].out;
+
+  /* In a test mode nothing is exchanged any more, the transfer stays
+     pending.*/
+  if (usb_lld_in_test_mode(usbp)) {
+    return;
+  }
 
   /* Writing the whole register would acknowledge a SETUP packet not yet
      served, which supersedes this transfer anyway.*/
@@ -480,9 +499,13 @@ static void usb_serve_ep0(hal_usb_driver_c *usbp) {
   txctrl = u->UEP[0].TX_CTRL;
   if ((rxctrl & USBHS_SETUP_LATCHED) != USBHS_SETUP_LATCHED) {
 
-    /* Ordinary completions.*/
+    /* Ordinary completions. The end of a status stage can enter a test
+       mode, nothing else is served then.*/
     if ((txctrl & USBHS_EP_DONE) != 0U) {
       usb_serve_in(usbp, 0U);
+      if (usb_lld_in_test_mode(usbp)) {
+        return;
+      }
     }
     if ((rxctrl & USBHS_EP_DONE) == 0U) {
       return;
@@ -527,6 +550,9 @@ static void usb_serve_ep0(hal_usb_driver_c *usbp) {
   if (((txctrl & USBHS_EP_DONE) != 0U) &&
       (ep0_state.in.txlast >= ep0_state.in.txsize)) {
     usb_serve_in(usbp, 0U);
+    if (usb_lld_in_test_mode(usbp)) {
+      return;
+    }
   }
 
   /* Both directions restart from DATA1 and stop answering, this also
@@ -699,6 +725,9 @@ msg_t usb_lld_start(hal_usb_driver_c *usbp) {
     u->INT_EN           = 0U;
     u->INT_FG           = 0xFFU;
     u->TEST_MODE        = 0U;
+#if CH32_USB_USBHS_HIGH_SPEED == TRUE
+    usbp->test_mode     = false;
+#endif
     u->UEP_TX_EN        = 0U;
     u->UEP_RX_EN        = 0U;
     u->UEP_T_TOG_AUTO   = 0U;
@@ -756,6 +785,9 @@ void usb_lld_stop(hal_usb_driver_c *usbp) {
       u->INT_FG = 0xFFU;
       /* A test mode, if one was entered, ends here.*/
       u->TEST_MODE = 0U;
+#if CH32_USB_USBHS_HIGH_SPEED == TRUE
+      usbp->test_mode = false;
+#endif
       u->CTRL   = (uint8_t)(USBHS_CTRL_RST_SIE | USBHS_CTRL_RST_LINK);
       rccDisableUSBHS();
       ch32_usbhs_pll_disable();
@@ -877,6 +909,11 @@ void usb_lld_init_endpoint(hal_usb_driver_c *usbp, usbep_t ep) {
   size_t insize, outsize, maxlen;
   bool failed;
 
+  /* In a test mode the endpoint registers are not written any more.*/
+  if (usb_lld_in_test_mode(usbp)) {
+    return;
+  }
+
   epdp->in.next_pid  = 0U;
   epdp->in.armed     = false;
   epdp->in.halted    = false;
@@ -974,6 +1011,11 @@ void usb_lld_init_endpoint(hal_usb_driver_c *usbp, usbep_t ep) {
 void usb_lld_disable_endpoints(hal_usb_driver_c *usbp) {
   wch_usbhs_t *u = usbp->usbhs;
   usbep_t ep;
+
+  /* In a test mode the endpoint registers are not written any more.*/
+  if (usb_lld_in_test_mode(usbp)) {
+    return;
+  }
 
   /* Reset the buffers allocator.*/
   usbp->noffset = 0U;
@@ -1123,6 +1165,10 @@ void usb_lld_start_in(hal_usb_driver_c *usbp, usbep_t ep) {
 void usb_lld_stall_out(hal_usb_driver_c *usbp, usbep_t ep) {
   wch_usbhs_t *u = usbp->usbhs;
 
+  if (usb_lld_in_test_mode(usbp)) {
+    return;
+  }
+
   usbp->epd[ep].out.halted = true;
   u->UEP[ep].RX_CTRL = (uint8_t)(USBHS_EP_KEEP_FLAGS |
                                  (u->UEP[ep].RX_CTRL & USBHS_EP_TOG_DATA1) |
@@ -1141,6 +1187,10 @@ void usb_lld_stall_out(hal_usb_driver_c *usbp, usbep_t ep) {
  */
 void usb_lld_stall_in(hal_usb_driver_c *usbp, usbep_t ep) {
   wch_usbhs_t *u = usbp->usbhs;
+
+  if (usb_lld_in_test_mode(usbp)) {
+    return;
+  }
 
   usbp->epd[ep].in.halted = true;
   u->UEP[ep].TX_CTRL = (uint8_t)(USBHS_EP_KEEP_FLAGS |
@@ -1165,7 +1215,7 @@ void usb_lld_clear_out(hal_usb_driver_c *usbp, usbep_t ep) {
   wch_usbhs_ep_side_t *sidep = &usbp->epd[ep].out;
   uint8_t ctrl;
 
-  if (ep == 0U) {
+  if ((ep == 0U) || usb_lld_in_test_mode(usbp)) {
     return;
   }
 
@@ -1208,7 +1258,7 @@ void usb_lld_clear_in(hal_usb_driver_c *usbp, usbep_t ep) {
   wch_usbhs_ep_side_t *sidep = &usbp->epd[ep].in;
   uint8_t ctrl;
 
-  if (ep == 0U) {
+  if ((ep == 0U) || usb_lld_in_test_mode(usbp)) {
     return;
   }
 
@@ -1235,8 +1285,19 @@ void usb_lld_clear_in(hal_usb_driver_c *usbp, usbep_t ep) {
 #if (CH32_USB_USBHS_HIGH_SPEED == TRUE) || defined(__DOXYGEN__)
 /**
  * @brief   Enters a test mode.
- * @note    The controller does not operate as a device any more: the mode
- *          is left by a power cycle or by stopping the driver.
+ * @details The controller does not operate as a device any more and the
+ *          driver stops with it: the interrupt sources are masked, so no
+ *          bus event is notified and no transfer completes, the packets
+ *          waiting on the endpoints are withdrawn and the functions that
+ *          start a transfer or that enable, disable, stall or clear an
+ *          endpoint leave the controller alone from here on. The test
+ *          packet uses the transmit registers of endpoint 4, whatever the
+ *          application does with that endpoint.
+ * @note    The upper layer is not told: the driver state does not change
+ *          and a transfer in progress, or started later, stays pending
+ *          until the driver is stopped.
+ * @note    The mode is left by a power cycle or by stopping the driver,
+ *          which powers the controller down.
  *
  * @param[in] usbp      pointer to the @p hal_usb_driver_c object
  * @param[in] selector  test mode selector, checked by
@@ -1246,6 +1307,10 @@ void usb_lld_clear_in(hal_usb_driver_c *usbp, usbep_t ep) {
  */
 void usb_lld_enter_test_mode(hal_usb_driver_c *usbp, uint8_t selector) {
   wch_usbhs_t *u = usbp->usbhs;
+
+  u->INT_EN = 0U;
+  usb_withdraw_packets(usbp);
+  usbp->test_mode = true;
 
   switch (selector) {
   case USB_TEST_MODE_J:
@@ -1258,12 +1323,13 @@ void usb_lld_enter_test_mode(hal_usb_driver_c *usbp, uint8_t selector) {
     u->TEST_MODE = (uint8_t)(USBHS_TEST_MODE_EN | USBHS_TEST_MODE_SE0_NAK);
     break;
   case USB_TEST_MODE_PACKET:
-    /* The controller sends what the IN direction of endpoint 4 points to.
-       The packet is placed in the buffers pool, which has no other use
-       from here on.*/
-    memcpy(ep_buffers, usb_test_packet, sizeof usb_test_packet);
-    u->UEP_TX_DMA[3] = (uint32_t)ep_buffers;
-    u->UEP[4].T_LEN  = (uint16_t)sizeof usb_test_packet;
+    /* The controller sends what the IN direction of endpoint 4 points
+       to, over and over. The control register is written as the code of
+       the vendor does.*/
+    memcpy(test_packet_buffer, usb_test_packet, sizeof usb_test_packet);
+    u->UEP_TX_DMA[3]   = (uint32_t)test_packet_buffer;
+    u->UEP[4].T_LEN    = (uint16_t)sizeof usb_test_packet;
+    u->UEP[4].TX_CTRL  = (uint8_t)(USBHS_EP_TOG_DATA0 | USBHS_EP_RES_ACK);
     u->TEST_MODE = (uint8_t)(USBHS_TEST_MODE_EN | USBHS_TEST_MODE_PKT);
     break;
   default:
@@ -1288,7 +1354,8 @@ void usb_lld_serve_interrupt(hal_usb_driver_c *usbp) {
   /* While the driver is stopping no event is served and no callback is
      invoked, the interrupt sources are disabled so that the interrupt
      does not fire again until the stop disables the vector.*/
-  if (usbp->state == HAL_DRV_STATE_STOPPING) {
+  if ((usbp->state == HAL_DRV_STATE_STOPPING) ||
+      usb_lld_in_test_mode(usbp)) {
     u->INT_EN = 0U;
     return;
   }
@@ -1310,6 +1377,11 @@ void usb_lld_serve_interrupt(hal_usb_driver_c *usbp) {
      completion is left pending.*/
   if ((flags & USBHS_INT_TRANSFER) != 0U) {
     usb_serve_ep0(usbp);
+    if (usb_lld_in_test_mode(usbp)) {
+      /* Entered by the end of a status stage, the other events of this
+         snapshot are not served.*/
+      return;
+    }
     for (ep = 1U; ep <= (usbep_t)USB_MAX_ENDPOINTS; ep++) {
       uint8_t ctrl;
 

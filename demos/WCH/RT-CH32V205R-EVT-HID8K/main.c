@@ -24,6 +24,13 @@
  * The device is a vendor-defined HID, the host loads its generic HID driver
  * and polls the endpoint without any application. The results are kept in
  * RAM and read back with a debug probe, see the "status" word.
+ *
+ * Built with HID_WINUSB the demo is a test of the high speed test modes
+ * instead: the interface is a vendor specific one that asks a Windows host
+ * for its WinUSB driver, through which a program on that host can send
+ * SET_FEATURE(TEST_MODE) like any other control request. Once in a test
+ * mode the state of the lines as the controller reports it is sampled and
+ * left in RAM, see hid_test_mode. Nothing is measured in this variant.
  */
 
 #include <string.h>
@@ -38,11 +45,25 @@
 #define STATS_MAGIC             0x48494431U     /* "HID1" */
 #define STATS_SECONDS           24U
 
-/* Test mode to enter after the measurement, a selector of the USB 2.0
-   specification from 1 to 4, for a look at the lines with an instrument.
-   Not defined: none.*/
-#if defined(HID_TEST_MODE)
-uint32_t hid_test_mode[2];      /* Selector accepted, TEST_MODE register.*/
+#if defined(HID_WINUSB) && (CH32_USB_USBHS_HIGH_SPEED == TRUE)
+/* What the controller reported during 200ms in a test mode, starting up to
+   10ms after the entry. Seen on a CH32V205RC: D+ high in all the samples in
+   Test_J, D- in Test_K, almost none of either in Test_SE0_NAK, the
+   controller busy in four samples of five in Test_Packet. Read back
+   through a debug probe, keep the layout.*/
+struct hid_test_mode {
+  uint32_t                  done;               /* The rest is valid.*/
+  uint32_t                  test_mode;          /* TEST_MODE register.*/
+  uint32_t                  int_en;             /* INT_EN register.*/
+  uint32_t                  samples;
+  uint32_t                  sie_busy;           /* Samples, SIE not idle.*/
+  uint32_t                  dp_high;            /* Samples, D+ high.*/
+  uint32_t                  dm_high;            /* Samples, D- high.*/
+  uint32_t                  ep1_len;            /* Endpoint registers.*/
+  uint32_t                  ep4_len;
+};
+
+volatile struct hid_test_mode hid_test_mode __attribute__((used));
 #endif
 
 /* Time left to the host after it has started polling, before measuring. A
@@ -130,6 +151,20 @@ static bool measuring, gap_seen;
 #define HID_SUBCLASS            0x01U           /* Boot interface.*/
 #define HID_PROTOCOL            0x02U           /* Mouse.*/
 #define HID_PRODUCT_ID          0x02U
+#endif
+
+/*
+ * WinUSB variant: same descriptors but a vendor specific interface class,
+ * the host does not poll the endpoint. A different product so that the
+ * host does not apply what it remembers of the HID one.
+ */
+#if defined(HID_WINUSB)
+#undef HID_PRODUCT_ID
+#define HID_PRODUCT_ID          0x03U
+#define HID_CLASS               0xFFU
+#define MSOS_VENDOR_CODE        0x20U
+#else
+#define HID_CLASS               0x03U
 #endif
 
 /*
@@ -241,7 +276,7 @@ static const usb_descriptor_t report_descriptor = {
     9, USB_DESCRIPTOR_INTERFACE,                                            \
     0, 0,                       /* Interface number, alternate.*/           \
     1,                          /* Endpoints.*/                             \
-    0x03, HID_SUBCLASS, HID_PROTOCOL, /* HID class.*/                       \
+    HID_CLASS, HID_SUBCLASS, HID_PROTOCOL, /* Class.*/                      \
     0,                          /* Name string.*/                           \
     9, USB_DESCRIPTOR_HID,                                                  \
     0x11, 0x01,                 /* HID 1.11.*/                              \
@@ -292,6 +327,33 @@ static const usb_descriptor_t strings[] = {
   {sizeof string1, string1},
   {sizeof string2, string2}
 };
+
+#if defined(HID_WINUSB)
+/* Microsoft OS descriptors, version 1.0: the string at index 0xEE names the
+   vendor request that returns the compatible ID of the interface.*/
+static const uint8_t msos_string_data[18] = {
+  18, USB_DESCRIPTOR_STRING,
+  'M', 0, 'S', 0, 'F', 0, 'T', 0, '1', 0, '0', 0, '0', 0,
+  MSOS_VENDOR_CODE, 0
+};
+
+static const usb_descriptor_t msos_string = {
+  sizeof msos_string_data, msos_string_data
+};
+
+static const uint8_t msos_compat_id[40] = {
+  40, 0, 0, 0,                  /* Length.*/
+  0x00, 0x01,                   /* Version 1.00.*/
+  0x04, 0x00,                   /* Extended compat ID descriptor.*/
+  1,                            /* Sections.*/
+  0, 0, 0, 0, 0, 0, 0,
+  0,                            /* Interface number.*/
+  1,
+  'W', 'I', 'N', 'U', 'S', 'B', 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0
+};
+#endif
 
 /*===========================================================================*/
 /* HID endpoint.                                                             */
@@ -390,6 +452,11 @@ static const usb_descriptor_t *hid_get_descriptor(void *ip, uint8_t dtype,
     if (dindex < 3U) {
       return &strings[dindex];
     }
+#if defined(HID_WINUSB)
+    if (dindex == 0xEEU) {
+      return &msos_string;
+    }
+#endif
     break;
   default:
     break;
@@ -463,6 +530,13 @@ static msg_t hid_setup(void *ip, bool *handledp) {
     /* GET_REPORT.*/
     return usbEp0Reply(self->usbp, report, sizeof report);
   }
+#if defined(HID_WINUSB)
+  else if ((req[0] == 0xC0U) && (req[1] == MSOS_VENDOR_CODE) &&
+           (req[2] == 0U) && (req[4] == 0x04U) && (req[5] == 0U)) {
+    /* Extended compatible ID descriptor, first and only page.*/
+    return usbEp0Reply(self->usbp, msos_compat_id, sizeof msos_compat_id);
+  }
+#endif
   *handledp = false;
 
   return HAL_RET_SUCCESS;
@@ -514,6 +588,12 @@ static THD_FUNCTION(Ep0Thread, arg) {
 
     msg = usbEp0WaitSetup(&USBD1);
     if (msg != MSG_OK) {
+      driver_state_t state = drvGetStateX(&USBD1);
+
+      if ((msg == MSG_RESET) && ((state == HAL_DRV_STATE_STOP) ||
+                                (state == HAL_DRV_STATE_STOPPING))) {
+        chThdExit(MSG_RESET);
+      }
       if (msg == HAL_RET_HW_FAILURE) {
         chThdSleepMilliseconds(100);
       }
@@ -545,6 +625,46 @@ static THD_FUNCTION(Ep0Thread, arg) {
     }
   }
 }
+
+#if defined(HID_WINUSB) && (CH32_USB_USBHS_HIGH_SPEED == TRUE)
+/*
+ * Waits for a test mode and looks at what the controller does in it.
+ */
+static THD_WORKING_AREA(waTestModeThread, 256);
+static THD_FUNCTION(TestModeThread, arg) {
+  wch_usbhs_t *u = USBD1.usbhs;
+  systime_t start;
+
+  (void)arg;
+  chRegSetThreadName("test mode");
+
+  while (!usb_lld_in_test_mode(&USBD1)) {
+    chThdSleepMilliseconds(10);
+  }
+
+  start = chVTGetSystemTimeX();
+  while (chVTTimeElapsedSinceX(start) < TIME_MS2I(200)) {
+    uint8_t mis = u->MIS_ST;
+    uint16_t bus = u->BUS;
+
+    hid_test_mode.samples++;
+    if ((mis & USBHS_MIS_ST_SIE_FREE) == 0U) {
+      hid_test_mode.sie_busy++;
+    }
+    if ((bus & USBHS_BUS_DP_ST) != 0U) {
+      hid_test_mode.dp_high++;
+    }
+    if ((bus & USBHS_BUS_DM_ST) != 0U) {
+      hid_test_mode.dm_high++;
+    }
+  }
+  hid_test_mode.test_mode = u->TEST_MODE;
+  hid_test_mode.int_en    = u->INT_EN;
+  hid_test_mode.ep1_len   = u->UEP[1].T_LEN;
+  hid_test_mode.ep4_len   = u->UEP[4].T_LEN;
+  hid_test_mode.done      = 1U;
+}
+#endif
 
 /*
  * Records why the system stopped, called by chSysHalt() through the
@@ -589,6 +709,10 @@ int main(void) {
 
   chThdCreateStatic(waEp0Thread, sizeof waEp0Thread, NORMALPRIO + 1,
                     Ep0Thread, NULL);
+#if defined(HID_WINUSB) && (CH32_USB_USBHS_HIGH_SPEED == TRUE)
+  chThdCreateStatic(waTestModeThread, sizeof waTestModeThread, NORMALPRIO - 1,
+                    TestModeThread, NULL);
+#endif
 
   /* Waiting for the host to configure the device and start polling, then
      two more seconds for it to settle.*/
@@ -637,20 +761,6 @@ int main(void) {
     chSysUnlock();
   }
   measuring = false;
-
-#if defined(HID_TEST_MODE)
-  /* A host that sends SET_FEATURE(TEST_MODE) is a compliance test set-up:
-     here the entry points of the driver are called as the request handler
-     does, with the selector given at build time, and what they did is left
-     for the debugger.*/
-  chSysLock();
-  hid_test_mode[0] = usb_lld_check_test_mode(&USBD1, HID_TEST_MODE) ? 1U : 0U;
-  if (hid_test_mode[0] != 0U) {
-    usb_lld_set_test_mode(&USBD1, HID_TEST_MODE);
-  }
-  hid_test_mode[1] = USBD1.usbhs->TEST_MODE;
-  chSysUnlock();
-#endif
 
   /* The results are complete, the device keeps running.*/
   hid_stats.status = 1U;

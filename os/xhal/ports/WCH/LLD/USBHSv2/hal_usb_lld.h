@@ -185,11 +185,6 @@
 #error "CH32_USB_USBHS_BUFFERS_SIZE must be a multiple of four"
 #endif
 
-/* The test packet of the high speed test modes is sent from the pool.*/
-#if (CH32_USB_USBHS_HIGH_SPEED == TRUE) && (CH32_USB_USBHS_BUFFERS_SIZE < 56U)
-#error "CH32_USB_USBHS_BUFFERS_SIZE too small for the high speed test packet"
-#endif
-
 /*===========================================================================*/
 /* Driver data structures and types.                                         */
 /*===========================================================================*/
@@ -260,6 +255,18 @@ typedef struct {
 #define usb_lld_nak_statistics_fields
 #endif
 
+/**
+ * @brief   Test mode field of the driver object.
+ */
+#if (CH32_USB_USBHS_HIGH_SPEED == TRUE) || defined(__DOXYGEN__)
+#define usb_lld_test_mode_fields                                            \
+  /* A test mode has been entered, the controller is not a device any       \
+     more and the driver does not access the endpoints.*/                   \
+  bool                          test_mode;
+#else
+#define usb_lld_test_mode_fields
+#endif
+
 #define usb_lld_driver_fields                                               \
   /* Pointer to the USBHS registers block.*/                                \
   wch_usbhs_t                   *usbhs;                                     \
@@ -280,6 +287,7 @@ typedef struct {
   uint8_t                       ep0_staged[8];                              \
   bool                          ep0_staged_valid;                           \
   usb_lld_nak_statistics_fields                                             \
+  usb_lld_test_mode_fields                                                  \
   /* Endpoints hardware contexts, index zero is endpoint zero.*/            \
   wch_usbhs_ep_context_t        epd[USB_MAX_ENDPOINTS + 1U]
 
@@ -398,6 +406,18 @@ typedef struct {
  */
 #define usb_lld_set_test_mode(usbp, selector)                               \
   usb_lld_enter_test_mode(usbp, selector)
+
+/**
+ * @brief   Checks whether a test mode has been entered.
+ *
+ * @param[in] usbp      pointer to the @p hal_usb_driver_c object
+ * @return              The test mode state.
+ *
+ * @notapi
+ */
+#define usb_lld_in_test_mode(usbp) ((usbp)->test_mode)
+#else
+#define usb_lld_in_test_mode(usbp) false
 #endif
 
 /**
