@@ -44,7 +44,7 @@ endif
 #       overridden from the command line, the smart build would not see
 #       the overrides.
 ifeq ($(USE_SMART_BUILD),)
-  USE_SMART_BUILD = yes
+  USE_SMART_BUILD = no
 endif
 
 #

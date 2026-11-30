@@ -20,7 +20,8 @@
 #define PORTAB_USB1                 USBD1
 #define PORTAB_SDU1                 SDU1
 
-/* The Pico 2 on-board LED on GP25, active high like the reference target.*/
+/* The LED line of the board file. On the EVT board the LEDs are on a header
+   and have to be wired to it.*/
 #define PORTAB_BLINK_LED1           LINE_LED1
 
 #ifdef __cplusplus

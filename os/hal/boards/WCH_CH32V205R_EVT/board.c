@@ -32,6 +32,11 @@
 /* Driver local functions.                                                   */
 /*===========================================================================*/
 
+/* Address of an alternate functions register. The AFIO block has a pair of
+   them per port, the pairs are eight bytes apart.*/
+#define AFIO_AFR(offset, portidx)                                           \
+  ((volatile uint32_t *)((uintptr_t)AFIO + (offset) + ((portidx) * 8U)))
+
 /**
  * @brief   Initial setup of one GPIO port.
  * @note    The output latch is written first: it also selects the direction
@@ -42,8 +47,8 @@ static void gpio_init(GPIO_TypeDef *gpiop, unsigned portidx,
                       uint32_t aflr, uint32_t afhr) {
 
   gpiop->OUTDR = outdr;
-  (&AFIO->GPIO_AFLR0)[portidx * 2U] = aflr;
-  (&AFIO->GPIO_AFHR0)[portidx * 2U] = afhr;
+  *AFIO_AFR(offsetof(AFIO_TypeDef, GPIO_AFLR0), portidx) = aflr;
+  *AFIO_AFR(offsetof(AFIO_TypeDef, GPIO_AFHR0), portidx) = afhr;
   gpiop->CFGLR = cfglr;
   gpiop->CFGHR = cfghr;
 }
