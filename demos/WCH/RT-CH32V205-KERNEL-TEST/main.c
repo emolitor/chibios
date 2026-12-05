@@ -22,6 +22,12 @@
  * compare value forward. The RT and OSLIB test suites print into a RAM
  * buffer which is read back with a debug probe once the application has
  * parked itself, see the "status" word.
+ *
+ * The buffer is in a section that the start-up code does not clear and
+ * main() is the first to write it: after a reset without a power cycle an
+ * image that does not reach main() leaves the record of the previous run
+ * in place. Clear the "magic" word through the probe, or remove power,
+ * before starting a run whose record is to be trusted.
  */
 
 #include "ch.h"
@@ -51,7 +57,8 @@ static size_t log_line_len;
 static bool log_line_is_wanted(void) {
   static const char * const keep[] = {
     "--- Test Case", "--- Result", "=== Test Sequence", "Final result",
-    "*** ChibiOS", "*** Compiled", "--- Port Info", "--- Core Variant", "--- Compiler"
+    "*** ChibiOS", "*** Compiled", "--- Port Info", "--- Core Variant",
+    "--- Compiler"
   };
   size_t i, j;
 
@@ -154,18 +161,26 @@ CH_IRQ_HANDLER(Vector30) {
 
   /* The match that caused this interrupt is acknowledged before the next
      one is armed, so that a match on the new compare value is never
-     cleared.*/
-  QINGKE_STK(QINGKE_STK_SR) = 0U;
+     cleared. The software interrupt request in the same register is left
+     as it is: nothing in this application sets it, the read and the write
+     need no protection from the fast class.*/
+  QINGKE_STK(QINGKE_STK_SR) = QINGKE_STK(QINGKE_STK_SR) & ~1U;
 
   /* The compare is equality-only on a free running counter. After writing
-     the next deadline the counter is sampled again: a deadline that is
-     behind the counter, or too close to it to be sure of the match, is
-     moved forward unless the match flag shows that it has been seen.*/
+     the next deadline the counter is sampled again. A deadline that is
+     still ahead of the counter is never replaced: its match could come
+     between the check and the new value, and the next interrupt would then
+     find a compare value it does not belong to. One that is too close to
+     be sure of the match, TICK_MARGIN counts ahead or less, is waited for
+     until the counter has passed it. A deadline that is behind the counter
+     is moved forward unless the match flag shows that it has been seen.*/
   cmp += TICK_PERIOD;
   while (true) {
     QINGKE_STK(QINGKE_STK_CMP) = cmp;
-    cnt = QINGKE_STK(QINGKE_STK_CNT);
-    if ((int32_t)(cmp - cnt) > (int32_t)TICK_MARGIN) {
+    do {
+      cnt = QINGKE_STK(QINGKE_STK_CNT);
+    } while ((cmp - cnt) <= TICK_MARGIN);
+    if ((int32_t)(cmp - cnt) > 0) {
       break;
     }
     if ((QINGKE_STK(QINGKE_STK_SR) & 1U) != 0U) {
@@ -201,7 +216,12 @@ CH_IRQ_HANDLER(Vector30) {
  */
 #define FAST_PERIOD             397U
 
+/* Slack, in periods, allowed between the fast interrupts served and the
+   periods elapsed when the storm is judged, see fast_storm_check().*/
+#define FAST_COUNT_SLACK        4U
+
 static uint32_t fast_expected;
+static uint32_t fast_started;
 static bool fast_running;
 
 PORT_FAST_IRQ_HANDLER(tim2_fast_handler) {
@@ -247,14 +267,75 @@ static void fast_storm_start(void) {
   qingke_irq_set_priority(TIM2_IRQ, 0x00U);
   qingke_irq_set_fast_vector(0U, TIM2_IRQ, tim2_fast_handler);
   qingke_irq_enable(TIM2_IRQ);
+
+  /* The start time is taken with the kernel interrupts masked: a tick
+     served between the sample and the counter enable would be counted as
+     periods of a timer that was not running yet.*/
+  chSysLock();
+  fast_started   = QINGKE_STK(QINGKE_STK_CNT);
   TIM2_CTLR1     = 1U;                      /* Counter enable.*/
+  chSysUnlock();
+}
+
+/*
+ * The storm is judged once the application has closed all interrupts. No
+ * timer update was served out of its period, and the handler ran once for
+ * each period elapsed on the SysTick since the timer was started: the first
+ * update comes one period after the start and the last one can still be
+ * pending, so the count is that of the whole periods or up to two less. A
+ * storm that never started, stopped or ran twice for an update is far off.
+ * The end is sampled with all interrupts closed, a few instructions after
+ * the last update that could be served.
+ * The latency of an update served within its period is only recorded, in
+ * fast_max_latency, it is not judged.
+ * The SysTick wraps after 536 seconds at 8MHz, the application runs for
+ * about one minute.
+ */
+static void fast_storm_check(void) {
+  uint32_t periods;
+
+  periods = (QINGKE_STK(QINGKE_STK_CNT) - fast_started) / FAST_PERIOD;
+  if (test_log.fast_missed != 0U) {
+    chSysHalt("fast storm: period missed");
+  }
+  if ((periods - test_log.fast_count + FAST_COUNT_SLACK) >
+      (2U * FAST_COUNT_SLACK)) {
+    chSysHalt("fast storm: wrong count");
+  }
 }
 #endif /* RISCV_QINGKE_SIMPLIFIED_PRIORITY == FALSE */
 
 static void tick_start(void) {
+  uint32_t cmp, cnt;
 
-  QINGKE_STK(QINGKE_STK_SR)   = 0U;
-  QINGKE_STK(QINGKE_STK_CMP)  = QINGKE_STK(QINGKE_STK_CNT) + TICK_PERIOD;
+  /* The SysTick can come running from the code that started this image,
+     with a compare value, a match and an interrupt request of its own. Its
+     request is closed and its compare value replaced first: the match flag
+     and the request latched in the PFIC, cleared after that, cannot be set
+     again by the old compare value.*/
+  QINGKE_STK(QINGKE_STK_CTLR) = QINGKE_STK(QINGKE_STK_CTLR) &
+                                ~QINGKE_STK_CTLR_STIE;
+  cmp = QINGKE_STK(QINGKE_STK_CNT) + TICK_PERIOD;
+  QINGKE_STK(QINGKE_STK_CMP) = cmp;
+  QINGKE_STK(QINGKE_STK_SR)  = QINGKE_STK(QINGKE_STK_SR) & ~1U;
+  qingke_irq_force_clear(QINGKE_IRQ_SYSTICK);
+
+  /* As in the handler, the first deadline is good when the counter, sampled
+     after writing it, has not reached it yet or the match flag shows that
+     it has been seen, and one that is close is waited for.*/
+  while (true) {
+    do {
+      cnt = QINGKE_STK(QINGKE_STK_CNT);
+    } while ((cmp - cnt) <= TICK_MARGIN);
+    if ((int32_t)(cmp - cnt) > 0) {
+      break;
+    }
+    if ((QINGKE_STK(QINGKE_STK_SR) & 1U) != 0U) {
+      break;
+    }
+    cmp = cnt + TICK_PERIOD;
+    QINGKE_STK(QINGKE_STK_CMP) = cmp;
+  }
   QINGKE_STK(QINGKE_STK_CTLR) = QINGKE_STK(QINGKE_STK_CTLR) |
                                 QINGKE_STK_CTLR_STIE;
   qingke_irq_enable(QINGKE_IRQ_SYSTICK);
@@ -276,7 +357,6 @@ void test_halt_hook(const char *reason) {
 int main(void) {
   uint32_t i;
 
-  test_log.magic        = LOG_MAGIC;
   test_log.status       = 0U;
   test_log.rt_failed    = 0U;
   test_log.oslib_failed = 0U;
@@ -302,19 +382,26 @@ int main(void) {
   test_log.pend_order        = 0U;
   test_log.csr_flags         = 0U;
   test_log.nest_levels       = 0U;
-  test_log.reserved          = 0U;
+  test_log.lockwin_spread    = 0U;
+
+  /* The magic word is written last: a record that has it is the record of
+     this run from its first field on.*/
+  test_log.magic             = LOG_MAGIC;
 
   chSysInit();
   tick_start();
 
-  /* Checks specific to the port, before the fast interrupt storm starts.*/
-  port_selftest();
+  /* Checks specific to the port, before the fast interrupt storm starts. A
+     result other than the expected one stops the application here.*/
+  if (!port_selftest()) {
+    chSysHalt("port self-test");
+  }
 #if RISCV_QINGKE_SIMPLIFIED_PRIORITY == FALSE
   fast_storm_start();
 #endif
 
   /* Leaves time for a debug probe to finish talking to the chip after a
-     reset before anything interesting happens.*/
+     reset before the test suites start.*/
   chThdSleepMilliseconds(500);
 
   test_log.rt_failed    = (uint32_t)test_execute(&log_stream, &rt_test_suite);
@@ -330,8 +417,13 @@ int main(void) {
   }
 #endif
 
-  /* Parked with interrupts disabled: a probe can read the log safely.*/
+  /* Parked with interrupts disabled: a probe can read the log safely. The
+     fast interrupt storm is judged first, the application halts there if
+     it was not served as expected.*/
   chSysDisable();
+#if RISCV_QINGKE_SIMPLIFIED_PRIORITY == FALSE
+  fast_storm_check();
+#endif
   test_log.status = 1U;
   while (true) {
   }

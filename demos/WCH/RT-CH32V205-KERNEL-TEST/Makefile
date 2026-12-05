@@ -85,7 +85,7 @@ endif
 PROJECT = ch
 
 # Target settings.
-# The QingKe V3B is RV32IMC, there are no atomic instructions.
+# Built as RV32IMC, the QingKe V3B has no atomic instructions.
 MCU  = rv32imc
 
 # Imported source files and paths.
@@ -146,6 +146,9 @@ CPPWARN = -Wall -Wextra -Wundef
 #
 
 # List all user C define here, like -D_DEBUG=1
+# NOTE: The options tested by the port assembly code, the port mode and
+#       the debug options, go in both UDEFS and UADEFS. The advanced
+#       mode is -DRISCV_QINGKE_SIMPLIFIED_PRIORITY=FALSE in both.
 UDEFS =
 
 # Define ASM defines here

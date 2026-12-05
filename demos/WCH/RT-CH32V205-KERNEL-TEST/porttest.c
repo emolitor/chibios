@@ -17,8 +17,9 @@
 /*
  * Checks of the advanced kernel mode which the generic test suites cannot
  * make: they need an interrupt placed at an exact instruction or a given
- * combination of interrupt priorities. The results go in the log header, the
- * external reader compares them with the expected values.
+ * combination of interrupt priorities. The results go in the log header and
+ * are compared with the expected values at the end, a difference halts the
+ * system.
  */
 
 #include "ch.h"
@@ -43,6 +44,11 @@
  * its threshold back once resumed. A one-shot timer interrupt is moved one
  * cycle at a time across the primitive, its handler wakes a higher priority
  * thread and records the threshold it found.
+ * An interrupt that found the threshold raised is a hit of the window. The
+ * lock is counted as lost on a hit when the interrupted thread, back in its
+ * critical zone, does not read the kernel threshold, when the interrupt was
+ * taken after the first statement of the critical zone, or when the woken
+ * thread has not run before the interrupted one goes on.
  */
 #define LW_SWEEP_FIRST          2U
 #define LW_SWEEP_LAST           160U
@@ -51,6 +57,7 @@ static semaphore_t lw_sem;
 static volatile uint32_t lw_irq_thr;
 static volatile uint32_t lw_phase;
 static volatile uint32_t lw_irq_phase;
+static volatile uint32_t lw_woken;
 static volatile bool lw_done;
 static volatile bool lw_active;
 static THD_WORKING_AREA(lw_wa, 256);
@@ -61,6 +68,7 @@ static THD_FUNCTION(lw_thread, arg) {
 
   while (!lw_done) {
     chSemWait(&lw_sem);
+    lw_woken++;
   }
 }
 
@@ -103,9 +111,10 @@ static void lw_wait(void) {
 
 static void lockwin_test(void) {
   thread_t *tp;
-  uint32_t delay, thr, hits, lost, before, after;
+  uint32_t delay, thr, woken, hits, lost, before, after;
 
   chSemObjectInit(&lw_sem, 0);
+  lw_woken  = 0U;
   lw_done   = false;
   lw_active = true;
   tp = chThdCreateStatic(lw_wa, sizeof lw_wa, NORMALPRIO + 1, lw_thread, NULL);
@@ -123,6 +132,7 @@ static void lockwin_test(void) {
   before = 0U;
   after  = 0U;
   for (delay = LW_SWEEP_FIRST; delay <= LW_SWEEP_LAST; delay++) {
+    woken = lw_woken;
     lw_arm(delay);
     NOPS8();
     NOPS8();
@@ -130,11 +140,13 @@ static void lockwin_test(void) {
     chSysLock();
     lw_phase = 1U;
     thr = PFIC_THRESHOLD;
+    woken = lw_woken - woken;
     chSysUnlock();
     lw_wait();
     if (lw_irq_thr == (uint32_t)RISCV_QINGKE_KERNEL_THRESHOLD) {
       hits++;
-      if (thr != (uint32_t)RISCV_QINGKE_KERNEL_THRESHOLD) {
+      if ((thr != (uint32_t)RISCV_QINGKE_KERNEL_THRESHOLD) ||
+          (lw_irq_phase != 0U) || (woken == 0U)) {
         lost++;
       }
     }
@@ -145,25 +157,29 @@ static void lockwin_test(void) {
       after++;
     }
   }
-  test_log.lockwin_hits = hits;
-  test_log.lockwin_lost = lost;
-  test_log.reserved     = before | (after << 16);
+  test_log.lockwin_hits   = hits;
+  test_log.lockwin_lost   = lost;
+  test_log.lockwin_spread = before | (after << 16);
 
   /* Sweep of chSysSuspend().*/
   hits = 0U;
   lost = 0U;
   for (delay = LW_SWEEP_FIRST; delay <= LW_SWEEP_LAST; delay++) {
+    woken = lw_woken;
     lw_arm(delay);
     NOPS8();
     NOPS8();
     NOPS8();
     chSysSuspend();
+    lw_phase = 1U;
     thr = PFIC_THRESHOLD;
+    woken = lw_woken - woken;
     chSysEnable();
     lw_wait();
     if (lw_irq_thr == (uint32_t)RISCV_QINGKE_KERNEL_THRESHOLD) {
       hits++;
-      if (thr != (uint32_t)RISCV_QINGKE_KERNEL_THRESHOLD) {
+      if ((thr != (uint32_t)RISCV_QINGKE_KERNEL_THRESHOLD) ||
+          (lw_irq_phase != 0U) || (woken == 0U)) {
         lost++;
       }
     }
@@ -398,20 +414,38 @@ static void matrix_test(void) {
 /* Entry point.                                                              */
 /*===========================================================================*/
 
-void port_selftest(void) {
+bool port_selftest(void) {
 
   test_log.selftest_step = 1U;
   lockwin_test();
   test_log.selftest_step = 2U;
   matrix_test();
   test_log.selftest_step = 0xFFFFU;
+
+  /* The record as this core must give it. Both lock sweeps met the
+     interrupt inside the window and never lost the lock, by the conditions
+     given above lockwin_test(). In the matrix both interrupts were always
+     served and the pended one preempted only as a fast one over a kernel
+     one. Under the kernel threshold only the fast class ran, then all four.
+     Pending together, the four were served in priority order. The nested
+     fast interrupt ran and changed none of the checked CSRs.*/
+  return (test_log.lockwin_lost == 0U) &&
+         ((test_log.lockwin_hits & 0xFFFFU) != 0U) &&
+         ((test_log.lockwin_hits >> 16) != 0U) &&
+         (test_log.matrix_served == 0xFFFFU) &&
+         (test_log.matrix_nested == 0x3300U) &&
+         (test_log.thr_ran == 0xF3U) &&
+         (test_log.pend_order == 0x4321U) &&
+         (test_log.csr_flags == 0x30U);
 }
 
 #else /* RISCV_QINGKE_SIMPLIFIED_PRIORITY == TRUE */
 
-void port_selftest(void) {
+bool port_selftest(void) {
 
   test_log.selftest_step = 0xFFFFU;
+
+  return true;
 }
 
 #endif /* RISCV_QINGKE_SIMPLIFIED_PRIORITY == TRUE */

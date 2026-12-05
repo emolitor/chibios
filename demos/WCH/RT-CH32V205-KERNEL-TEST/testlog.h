@@ -62,7 +62,7 @@ struct test_log {
   uint32_t                  pend_order;         /* Nibbles, first is low.*/
   uint32_t                  csr_flags;
   uint32_t                  nest_levels;
-  uint32_t                  reserved;           /* Lock sweep spread.*/
+  uint32_t                  lockwin_spread;     /* After << 16 | before.*/
   char                      text[LOG_SIZE];
 };
 
@@ -71,7 +71,7 @@ extern volatile struct test_log test_log;
 #ifdef __cplusplus
 extern "C" {
 #endif
-  void port_selftest(void);
+  bool port_selftest(void);
 #ifdef __cplusplus
 }
 #endif

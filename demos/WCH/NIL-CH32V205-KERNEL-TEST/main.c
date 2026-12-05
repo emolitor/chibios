@@ -23,6 +23,12 @@
  * compare value forward. The NIL and OSLIB test suites print into a RAM
  * buffer which is read back with a debug probe once the application has
  * parked itself, see the "status" word.
+ *
+ * The buffer is in a section that the start-up code does not clear and
+ * main() is the first to write it: after a reset without a power cycle an
+ * image that does not reach main() leaves the record of the previous run
+ * in place. Clear the "magic" word through the probe, or remove power,
+ * before starting a run whose record is to be trusted.
  */
 
 #include "ch.h"
@@ -52,7 +58,8 @@ static size_t log_line_len;
 static bool log_line_is_wanted(void) {
   static const char * const keep[] = {
     "--- Test Case", "--- Result", "=== Test Sequence", "Final result",
-    "*** ChibiOS", "*** Compiled", "--- Port Info", "--- Core Variant", "--- Compiler"
+    "*** ChibiOS", "*** Compiled", "--- Port Info", "--- Core Variant",
+    "--- Compiler"
   };
   size_t i, j;
 
@@ -154,18 +161,26 @@ CH_IRQ_HANDLER(Vector30) {
 
   /* The match that caused this interrupt is acknowledged before the next
      one is armed, so that a match on the new compare value is never
-     cleared.*/
-  QINGKE_STK(QINGKE_STK_SR) = 0U;
+     cleared. The software interrupt request in the same register is left
+     as it is: nothing in this application sets it, the read and the write
+     need no protection.*/
+  QINGKE_STK(QINGKE_STK_SR) = QINGKE_STK(QINGKE_STK_SR) & ~1U;
 
   /* The compare is equality-only on a free running counter. After writing
-     the next deadline the counter is sampled again: a deadline that is
-     behind the counter, or too close to it to be sure of the match, is
-     moved forward unless the match flag shows that it has been seen.*/
+     the next deadline the counter is sampled again. A deadline that is
+     still ahead of the counter is never replaced: its match could come
+     between the check and the new value, and the next interrupt would then
+     find a compare value it does not belong to. One that is too close to
+     be sure of the match, TICK_MARGIN counts ahead or less, is waited for
+     until the counter has passed it. A deadline that is behind the counter
+     is moved forward unless the match flag shows that it has been seen.*/
   cmp += TICK_PERIOD;
   while (true) {
     QINGKE_STK(QINGKE_STK_CMP) = cmp;
-    cnt = QINGKE_STK(QINGKE_STK_CNT);
-    if ((int32_t)(cmp - cnt) > (int32_t)TICK_MARGIN) {
+    do {
+      cnt = QINGKE_STK(QINGKE_STK_CNT);
+    } while ((cmp - cnt) <= TICK_MARGIN);
+    if ((int32_t)(cmp - cnt) > 0) {
       break;
     }
     if ((QINGKE_STK(QINGKE_STK_SR) & 1U) != 0U) {
@@ -184,9 +199,36 @@ CH_IRQ_HANDLER(Vector30) {
 }
 
 static void tick_start(void) {
+  uint32_t cmp, cnt;
 
-  QINGKE_STK(QINGKE_STK_SR)   = 0U;
-  QINGKE_STK(QINGKE_STK_CMP)  = QINGKE_STK(QINGKE_STK_CNT) + TICK_PERIOD;
+  /* The SysTick can come running from the code that started this image,
+     with a compare value, a match and an interrupt request of its own. Its
+     request is closed and its compare value replaced first: the match flag
+     and the request latched in the PFIC, cleared after that, cannot be set
+     again by the old compare value.*/
+  QINGKE_STK(QINGKE_STK_CTLR) = QINGKE_STK(QINGKE_STK_CTLR) &
+                                ~QINGKE_STK_CTLR_STIE;
+  cmp = QINGKE_STK(QINGKE_STK_CNT) + TICK_PERIOD;
+  QINGKE_STK(QINGKE_STK_CMP) = cmp;
+  QINGKE_STK(QINGKE_STK_SR)  = QINGKE_STK(QINGKE_STK_SR) & ~1U;
+  qingke_irq_force_clear(QINGKE_IRQ_SYSTICK);
+
+  /* As in the handler, the first deadline is good when the counter, sampled
+     after writing it, has not reached it yet or the match flag shows that
+     it has been seen, and one that is close is waited for.*/
+  while (true) {
+    do {
+      cnt = QINGKE_STK(QINGKE_STK_CNT);
+    } while ((cmp - cnt) <= TICK_MARGIN);
+    if ((int32_t)(cmp - cnt) > 0) {
+      break;
+    }
+    if ((QINGKE_STK(QINGKE_STK_SR) & 1U) != 0U) {
+      break;
+    }
+    cmp = cnt + TICK_PERIOD;
+    QINGKE_STK(QINGKE_STK_CMP) = cmp;
+  }
   QINGKE_STK(QINGKE_STK_CTLR) = QINGKE_STK(QINGKE_STK_CTLR) |
                                 QINGKE_STK_CTLR_STIE;
   qingke_irq_enable(QINGKE_IRQ_SYSTICK);
@@ -255,7 +297,6 @@ THD_TABLE_END
 int main(void) {
   uint32_t i;
 
-  test_log.magic        = LOG_MAGIC;
   test_log.status       = 0U;
   test_log.rt_failed    = 0U;
   test_log.oslib_failed = 0U;
@@ -269,6 +310,10 @@ int main(void) {
        i++) {
     test_log.reserved[i] = 0U;
   }
+
+  /* The magic word is written last: a record that has it is the record of
+     this run from its first field on.*/
+  test_log.magic = LOG_MAGIC;
 
   /* The threads of the table run as soon as the kernel is initialized and
      this point is reached when all of them are sleeping: the tick that
