@@ -219,19 +219,6 @@ static inline uint8_t usb_idle_response(const wch_usbhs_ep_side_t *sidep) {
 }
 
 /**
- * @brief   Checks if an endpoint is an isochronous one.
- * @note    Isochronous packets are always DATA0 and have no handshake, one
- *          transaction per frame or microframe is supported.
- *
- * @param[in] epcp      pointer to the endpoint configuration
- * @return              The check result.
- */
-static inline bool usb_is_iso(const USBEndpointConfig *epcp) {
-
-  return (bool)((epcp->ep_mode & USB_EP_MODE_TYPE) == USB_EP_MODE_TYPE_ISOC);
-}
-
-/**
  * @brief   Latches the negotiated speed if the link is up.
  *
  * @param[in] usbp      pointer to the @p hal_usb_driver_c object
@@ -301,9 +288,7 @@ static void usb_prepare_in(hal_usb_driver_c *usbp, usbep_t ep) {
   iesp->txlast += n;
 
   pid = sidep->next_pid;
-  if (!usb_is_iso(epcp)) {
-    sidep->next_pid ^= 1U;
-  }
+  sidep->next_pid ^= 1U;
   sidep->armed = true;
 
   u->UEP[ep].T_LEN   = (uint16_t)n;
@@ -406,8 +391,7 @@ static void usb_serve_out(hal_usb_driver_c *usbp, usbep_t ep, uint8_t rxctrl) {
      is not data.*/
   active = (bool)((epcp != NULL) &&
                   ((usbp->receiving & (uint16_t)(1U << ep)) != 0U));
-  match  = (bool)(active && (((rxctrl & USBHS_EP_R_TOG_MATCH) != 0U) ||
-                             usb_is_iso(epcp)));
+  match  = (bool)(active && ((rxctrl & USBHS_EP_R_TOG_MATCH) != 0U));
 
   n = 0U;
   if (match) {
@@ -444,9 +428,7 @@ static void usb_serve_out(hal_usb_driver_c *usbp, usbep_t ep, uint8_t rxctrl) {
     oesp->rxcnt  += n;
     oesp->rxsize -= n;
     oesp->rxpkts -= 1U;
-    if (!usb_is_iso(epcp)) {
-      sidep->next_pid ^= 1U;
-    }
+    sidep->next_pid ^= 1U;
   }
 
   /* A clear halt request served while this packet was waiting: the
@@ -629,8 +611,7 @@ static void usb_withdraw_packets(hal_usb_driver_c *usbp) {
     epdp = &usbp->epd[ep];
     if (epdp->in.armed) {
       epdp->in.armed = false;
-      if (((u->UEP[ep].TX_CTRL & USBHS_EP_DONE) == 0U) &&
-          !usb_is_iso(usbp->epc[ep])) {
+      if ((u->UEP[ep].TX_CTRL & USBHS_EP_DONE) == 0U) {
         epdp->in.next_pid ^= 1U;
       }
       u->UEP[ep].TX_CTRL = usb_idle_response(&epdp->in);
@@ -639,8 +620,7 @@ static void usb_withdraw_packets(hal_usb_driver_c *usbp) {
       epdp->out.armed = false;
       ctrl = u->UEP[ep].RX_CTRL;
       if (((ctrl & USBHS_EP_DONE) != 0U) &&
-          ((ctrl & USBHS_EP_R_TOG_MATCH) != 0U) &&
-          !usb_is_iso(usbp->epc[ep])) {
+          ((ctrl & USBHS_EP_R_TOG_MATCH) != 0U)) {
         /* Received and acknowledged, the packet is lost with the
            transfer but the sequence goes on. A repeated packet does not
            advance it.*/
@@ -896,6 +876,11 @@ void usb_lld_set_address(hal_usb_driver_c *usbp) {
 
 /**
  * @brief   Enables an endpoint.
+ * @note    For an endpoint other than zero, outside a test mode: an
+ *          isochronous endpoint, a direction with a state and without a
+ *          packet size, or buffers that do not fit in the pool make the
+ *          driver take the device off the bus and go in the @p USB_ERROR
+ *          state.
  *
  * @param[in] usbp      pointer to the @p hal_usb_driver_c object
  * @param[in] ep        endpoint number
@@ -947,12 +932,15 @@ void usb_lld_init_endpoint(hal_usb_driver_c *usbp, usbep_t ep) {
   outsize = (epcp->out_state != NULL) ? (size_t)epcp->out_maxsize : 0U;
   maxlen  = (insize > outsize) ? insize : outsize;
 
-  /* A direction in use without a packet size, or buffers that do not fit
-     in the pool: the endpoint is left disabled, the controller would
-     write outside the pool. Nothing is exchanged any more on behalf of a
-     device that is not going to work.*/
+  /* A direction in use (with a state) without a packet size, or buffers
+     that do not fit in the pool: the endpoint is left disabled, the
+     controller would write outside the pool. An isochronous endpoint is
+     refused, see the driver header. Nothing is exchanged any more on
+     behalf of a device that is not going to work.*/
   failed = (bool)(((epcp->in_state != NULL) && (insize == 0U)) ||
-                  ((epcp->out_state != NULL) && (outsize == 0U)));
+                  ((epcp->out_state != NULL) && (outsize == 0U)) ||
+                  ((epcp->ep_mode & USB_EP_MODE_TYPE) ==
+                   USB_EP_MODE_TYPE_ISOC));
   if (outsize > 0U) {
     outsize = maxlen;
   }
@@ -984,26 +972,16 @@ void usb_lld_init_endpoint(hal_usb_driver_c *usbp, usbep_t ep) {
     u->UEP_TX_DMA[ep - 1U] = (uint32_t)epdp->in.buf;
     u->UEP[ep].T_LEN       = 0U;
     u->UEP[ep].TX_CTRL     = (uint8_t)(USBHS_EP_TOG_DATA0 | USBHS_EP_RES_NAK);
-    if (usb_is_iso(epcp)) {
-      u->UEP_T_ISO |= epmask;
-    }
-    else {
-      u->UEP_T_ISO &= (uint16_t)~epmask;
-    }
-    u->UEP_TX_EN |= epmask;
+    u->UEP_T_ISO          &= (uint16_t)~epmask;
+    u->UEP_TX_EN          |= epmask;
   }
 
   if (epcp->out_state != NULL) {
     epdp->out.buf = usb_buffer_alloc(usbp, outsize);
     u->UEP_RX_DMA[ep - 1U] = (uint32_t)epdp->out.buf;
     u->UEP[ep].RX_CTRL     = (uint8_t)(USBHS_EP_TOG_DATA0 | USBHS_EP_RES_NAK);
-    if (usb_is_iso(epcp)) {
-      u->UEP_R_ISO |= epmask;
-    }
-    else {
-      u->UEP_R_ISO &= (uint16_t)~epmask;
-    }
-    u->UEP_RX_EN |= epmask;
+    u->UEP_R_ISO          &= (uint16_t)~epmask;
+    u->UEP_RX_EN          |= epmask;
   }
 }
 
@@ -1277,7 +1255,7 @@ void usb_lld_clear_in(hal_usb_driver_c *usbp, usbep_t ep) {
   ctrl = u->UEP[ep].TX_CTRL;
   if (sidep->armed && ((ctrl & USBHS_EP_DONE) == 0U)) {
     /* The waiting packet is sent as DATA0.*/
-    sidep->next_pid = usb_is_iso(usbp->epc[ep]) ? 0U : 1U;
+    sidep->next_pid = 1U;
     u->UEP[ep].TX_CTRL = (uint8_t)(USBHS_EP_KEEP_FLAGS |
                                    USBHS_EP_TOG_DATA0 | USBHS_EP_RES_ACK);
   }

@@ -28,6 +28,16 @@
  *          bus reset, see @p usb_lld_is_high_speed(). An application that
  *          supports both speeds selects its descriptors when they are
  *          requested, not on the reset event.
+ * @note    Isochronous endpoints are not supported, unlike in the other USB
+ *          drivers: no isochronous transfer has been tested on this
+ *          controller, the driver has no support for high bandwidth
+ *          endpoints and the reference manual does not say what the
+ *          controller sends on an isochronous endpoint with no packet ready
+ *          or halted. Initializing one takes the device off the bus and puts
+ *          the driver in the @p USB_ERROR state, also when an application
+ *          does it on a @p SET_INTERFACE request of a configured device.
+ *          The support can come back together with a test of isochronous
+ *          transfers.
  *
  * @addtogroup USB
  * @{
