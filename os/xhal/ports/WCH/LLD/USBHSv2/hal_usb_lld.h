@@ -391,18 +391,6 @@ typedef struct {
 #define usb_lld_in_test_mode(usbp) false
 #endif
 
-/**
- * @brief   Start of host wake-up procedure.
- * @note    The controller drives the resume signalling and clears the bit
- *          by itself.
- *
- * @notapi
- */
-#define usb_lld_wakeup_host(usbp)                                           \
-  do {                                                                      \
-    (usbp)->usbhs->WAKE_CTRL |= USBHS_WAKE_CTRL_REMOTE_WKUP;                \
-  } while (false)
-
 /*===========================================================================*/
 /* External declarations.                                                    */
 /*===========================================================================*/
@@ -441,6 +429,7 @@ extern "C" {
   void usb_lld_serve_interrupt(hal_usb_driver_c *usbp);
   void usb_lld_connect_bus(hal_usb_driver_c *usbp);
   void usb_lld_disconnect_bus(hal_usb_driver_c *usbp);
+  void usb_lld_wakeup_host(hal_usb_driver_c *usbp);
 #if CH32_USB_USBHS_HIGH_SPEED == TRUE
   void usb_lld_enter_test_mode(hal_usb_driver_c *usbp, uint8_t selector);
 #endif

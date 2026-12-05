@@ -1354,10 +1354,38 @@ void usb_lld_disconnect_bus(hal_usb_driver_c *usbp) {
   if (usb_bus_is_switchable(usbp)) {
     u->CTRL = (uint8_t)((u->CTRL & ~USBHS_CTRL_DEV_EN) | USBHS_CTRL_RST_LINK);
     usb_withdraw_packets(usbp);
+    /* A SETUP packet not yet served is from the connection that has just
+       ended, it is discarded with its completion flag.*/
+    usbp->epd[0].out.armed = false;
+    u->UEP[0].RX_CTRL = (uint8_t)(USBHS_EP_TOG(usbp->epd[0].out.next_pid) |
+                                  usb_idle_response(&usbp->epd[0].out));
     usbp->suspended  = false;
     usbp->link_ready = false;
     usbp->high_speed = false;
     u->INT_FG = (uint8_t)(USBHS_INT_SUSPEND | USBHS_INT_LINK_RDY);
+  }
+  chSysRestoreStatusX(sts);
+}
+
+/**
+ * @brief   Start of host wake-up procedure.
+ * @note    Nothing is done unless the bus is suspended: a detached device
+ *          is not, whatever the state of the upper layer, and the host can
+ *          have resumed the bus in the meanwhile.
+ * @note    The controller drives the resume signalling and clears the bit
+ *          by itself.
+ *
+ * @param[in] usbp      pointer to the @p hal_usb_driver_c object
+ *
+ * @notapi
+ */
+void usb_lld_wakeup_host(hal_usb_driver_c *usbp) {
+  wch_usbhs_t *u = usbp->usbhs;
+  syssts_t sts;
+
+  sts = chSysGetStatusAndLockX();
+  if (usbp->suspended) {
+    u->WAKE_CTRL |= (uint8_t)USBHS_WAKE_CTRL_REMOTE_WKUP;
   }
   chSysRestoreStatusX(sts);
 }
@@ -1453,9 +1481,12 @@ void usb_lld_serve_interrupt(hal_usb_driver_c *usbp) {
   }
 
   /* Endpoint events. The flag is the OR of the completion flags of all the
-     endpoints and is cleared by clearing those: every endpoint is examined,
-     the controller does not answer the host on any endpoint while one
-     completion is left pending.*/
+     endpoints and is cleared by clearing those. A completion left pending
+     holds back its own endpoint direction only, which answers NAK after the
+     packet: the controller goes on exchanging packets on the other
+     endpoints and accepts a SETUP packet meanwhile. Every endpoint is
+     examined, a completion that this pass does not see keeps the flag set
+     and enters the interrupt again.*/
   if ((flags & USBHS_INT_TRANSFER) != 0U) {
     usb_serve_ep0(usbp);
     if (usb_lld_in_test_mode(usbp)) {
