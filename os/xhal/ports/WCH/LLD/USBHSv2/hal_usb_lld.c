@@ -632,6 +632,30 @@ static void usb_withdraw_packets(hal_usb_driver_c *usbp) {
   }
 }
 
+/**
+ * @brief   Takes the device off the bus.
+ * @details The link layer is held in reset and the device is disabled,
+ *          the packets waiting on the endpoints are withdrawn. A SETUP
+ *          packet not yet served is from the connection that has just
+ *          ended, it is discarded with its completion flag. The link is not
+ *          ready any more and its speed is unknown.
+ *
+ * @param[in] usbp      pointer to the @p hal_usb_driver_c object
+ */
+static void usb_leave_bus(hal_usb_driver_c *usbp) {
+  wch_usbhs_t *u = usbp->usbhs;
+
+  u->CTRL = (uint8_t)((u->CTRL & ~USBHS_CTRL_DEV_EN) | USBHS_CTRL_RST_LINK);
+  usb_withdraw_packets(usbp);
+  usbp->epd[0].out.armed = false;
+  u->UEP[0].RX_CTRL = (uint8_t)(USBHS_EP_TOG(usbp->epd[0].out.next_pid) |
+                                usb_idle_response(&usbp->epd[0].out));
+  usbp->suspended  = false;
+  usbp->link_ready = false;
+  usbp->high_speed = false;
+  u->INT_FG = (uint8_t)(USBHS_INT_SUSPEND | USBHS_INT_LINK_RDY);
+}
+
 /*===========================================================================*/
 /* Driver interrupt handlers.                                                */
 /*===========================================================================*/
@@ -948,12 +972,11 @@ void usb_lld_init_endpoint(hal_usb_driver_c *usbp, usbep_t ep) {
   outsize = (outsize + 3U) & ~(size_t)3U;
   if (failed ||
       ((insize + outsize) > (sizeof ep_buffers - (size_t)usbp->noffset))) {
-    /* The device leaves the bus and the controller is silenced before the
+    /* The controller is silenced and the device leaves the bus before the
        failure is reported, as _usb_error_i() requires. The driver has to
        be stopped and started again.*/
     u->INT_EN = 0U;
-    u->CTRL   = (uint8_t)((u->CTRL & ~USBHS_CTRL_DEV_EN) | USBHS_CTRL_RST_LINK);
-    usb_withdraw_packets(usbp);
+    usb_leave_bus(usbp);
     _usb_error_i(usbp);
     return;
   }
@@ -1325,22 +1348,11 @@ void usb_lld_connect_bus(hal_usb_driver_c *usbp) {
  * @notapi
  */
 void usb_lld_disconnect_bus(hal_usb_driver_c *usbp) {
-  wch_usbhs_t *u = usbp->usbhs;
   syssts_t sts;
 
   sts = chSysGetStatusAndLockX();
   if (usb_bus_is_switchable(usbp)) {
-    u->CTRL = (uint8_t)((u->CTRL & ~USBHS_CTRL_DEV_EN) | USBHS_CTRL_RST_LINK);
-    usb_withdraw_packets(usbp);
-    /* A SETUP packet not yet served is from the connection that has just
-       ended, it is discarded with its completion flag.*/
-    usbp->epd[0].out.armed = false;
-    u->UEP[0].RX_CTRL = (uint8_t)(USBHS_EP_TOG(usbp->epd[0].out.next_pid) |
-                                  usb_idle_response(&usbp->epd[0].out));
-    usbp->suspended  = false;
-    usbp->link_ready = false;
-    usbp->high_speed = false;
-    u->INT_FG = (uint8_t)(USBHS_INT_SUSPEND | USBHS_INT_LINK_RDY);
+    usb_leave_bus(usbp);
   }
   chSysRestoreStatusX(sts);
 }
@@ -1438,10 +1450,13 @@ void usb_lld_serve_interrupt(hal_usb_driver_c *usbp) {
   usbep_t ep;
   bool suspended;
 
-  /* While the driver is stopping no event is served and no callback is
-     invoked, the interrupt sources are disabled so that the interrupt
-     does not fire again until the stop disables the vector.*/
+  /* While the driver is stopping, and after a failure has taken the device
+     off the bus, no event is served and no callback is invoked: an
+     interrupt that was pending when the sources were disabled finds
+     nothing to do. The interrupt sources are disabled so that the
+     interrupt does not fire again until the stop disables the vector.*/
   if ((usbp->state == HAL_DRV_STATE_STOPPING) ||
+      (usbp->state == USB_ERROR) ||
       usb_lld_in_test_mode(usbp)) {
     u->INT_EN = 0U;
     return;
