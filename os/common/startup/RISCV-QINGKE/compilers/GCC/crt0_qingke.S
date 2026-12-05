@@ -78,6 +78,12 @@
 #error "RISCV-QINGKE port requires CRT0_INTSYSCR_INIT == 0 and CRT0_INESTCR_INIT == 0"
 #endif
 
+/* The PFIC enable and pending masks written at startup cover the interrupt
+   numbers 12 to 84.*/
+#if RISCV_NUM_INTERRUPTS != 85
+#error "unsupported RISCV_NUM_INTERRUPTS value"
+#endif
+
 /**
  * @brief   Stack initialization switch.
  */
@@ -131,6 +137,11 @@
                 .globl  _crt0_entry
                 .type   _crt0_entry, @function
 _crt0_entry:
+                /* Entered in thread mode, at the address the image is
+                   linked for. The nesting state of the PFIC cannot be
+                   written: an entry from inside an interrupt handler is
+                   not undone here. */
+
                 /* Disable interrupts globally */
                 csrci   mstatus, 0x8            /* Clear MIE bit */
 
@@ -172,8 +183,38 @@ _crt0_entry:
                 li      t0, 0xE000E040          /* PFIC ITHRESDR */
                 sw      zero, 0(t0)
 
-                /* All interrupt priorities default to the lowest level, the
-                   reset value is the highest one. */
+                /* No sleep on interrupt return, no deep sleep, no WFE mode
+                   for WFI and no event on a pending interrupt, as after a
+                   reset: a boot loader could have left one set. Writing
+                   zero to the reset bit has no effect. */
+                li      t0, 0xE000ED10          /* PFIC SCTLR */
+                sw      zero, 0(t0)
+
+                /* No interrupt source enabled or pending and no VTF channel
+                   in use, as after a reset: a boot loader could have left
+                   some. The entries below number 12 are not touched. The
+                   reference manual asks for a fence.i after masking
+                   interrupts through the PFIC. */
+                li      t0, 0xE000E000          /* PFIC */
+                li      t1, 0xFFFFF000          /* Numbers 12 to 31 */
+                sw      t1, 0x180(t0)           /* IRER1 */
+                sw      t1, 0x280(t0)           /* IPRR1 */
+                li      t1, 0xFFFFFFFF          /* Numbers 32 to 63 */
+                sw      t1, 0x184(t0)           /* IRER2 */
+                sw      t1, 0x284(t0)           /* IPRR2 */
+                li      t1, 0x001FFFFF          /* Numbers 64 to 84 */
+                sw      t1, 0x188(t0)           /* IRER3 */
+                sw      t1, 0x288(t0)           /* IPRR3 */
+                sw      zero, 0x060(t0)         /* VTFADDRR0 */
+                sw      zero, 0x064(t0)         /* VTFADDRR1 */
+                sw      zero, 0x068(t0)         /* VTFADDRR2 */
+                sw      zero, 0x06C(t0)         /* VTFADDRR3 */
+                fence.i
+
+                /* All programmable interrupt priorities default to the
+                   lowest level, the reset value is the highest one. The
+                   reference manual gives the priorities of the entries
+                   2, 3, 5, 8 and 9 as fixed. */
                 li      t0, 0xE000E400          /* PFIC priority bytes */
                 li      t1, 0xC0C0C0C0
                 li      t2, (RISCV_NUM_INTERRUPTS + 3) / 4

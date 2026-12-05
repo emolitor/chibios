@@ -132,8 +132,11 @@ SECTIONS
         . = ALIGN(4);
     } > DATA_RAM AT > DATA_RAM_LMA
 
-    /* Initialized data (contiguous with .sdata for CRT0 copy) */
-    .data : ALIGN(4)
+    /* Initialized data (contiguous with .sdata for CRT0 copy).
+       NOTE: ALIGN_WITH_INPUT makes the load address follow the padding
+       inserted in RAM when an input section is aligned to more than 4
+       bytes, CRT0 copies .sdata and .data as a single block. */
+    .data : ALIGN_WITH_INPUT
     {
         *(.data)
         *(.data.*)

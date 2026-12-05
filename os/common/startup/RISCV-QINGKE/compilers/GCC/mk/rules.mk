@@ -117,7 +117,7 @@ LIBS      := $(DLIBS) $(ULIBS)
 
 # RISC-V machine flags for QingKe
 # MCU is set by the demo Makefile (e.g., rv32imc), it must not include the
-# A extension, the QingKe V3 cores have no atomic instructions.
+# A extension on the cores without atomic instructions (V3B, V3C).
 # zicsr and zifencei are appended here (required for CSR and fence.i
 # instructions, separated from base ISA in newer GCC versions).
 # -mabi=ilp32: 32-bit integer ABI (no floating point)

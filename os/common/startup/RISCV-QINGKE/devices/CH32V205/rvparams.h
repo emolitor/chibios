@@ -33,8 +33,9 @@
 
 /**
  * @brief   RISC-V architecture identifier.
- * @note    The QingKe V3B implements RV32IMC, there are no atomics and
- *          there is no FPU.
+ * @note    The QingKe V3B of the CH32V205 implements RV32IMCB, the port is
+ *          built for the RV32IMC subset. There are no atomics and there is
+ *          no FPU.
  */
 #define RISCV_ARCH                  rv32imc
 

@@ -129,8 +129,9 @@ volatile uint32_t __port_exception_info[3];
 
 /**
  * @brief   Kernel lock state while in an interrupt handler.
- * @note    Handlers run with interrupts globally disabled, the hardware
- *          state cannot tell a locked handler from an unlocked one.
+ * @note    Handlers of the kernel class cannot preempt each other and change
+ *          neither @p MIE nor the threshold, the hardware state cannot tell
+ *          a locked handler from an unlocked one.
  */
 bool __port_isr_locked;
 

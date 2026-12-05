@@ -144,10 +144,14 @@ __port_thread_start:
  *
  * All the interrupt slots of the hardware vector table point here. The
  * handler is a plain C function looked up, by interrupt number, in the
- * software table _irq_vectors. Interrupts nesting is off: interrupts stay
- * disabled until the final MRET, there is exactly one interrupt level.
- * Handlers run on the interrupt stack, whose top is kept in MSCRATCH while
- * a thread is running.
+ * software table _irq_vectors. Handlers run on the interrupt stack, whose
+ * top is kept in MSCRATCH while a thread is running.
+ * Compact mode: interrupts nesting is off, interrupts stay disabled until
+ * the final MRET, there is exactly one interrupt level.
+ * Advanced mode: interrupts nesting is on. The interrupts dispatched here
+ * are those of the kernel class, which do not preempt each other. Those of
+ * the fast class must reach their handlers through the VTF channels, never
+ * through this code, they can preempt it and the handlers it calls.
  *--------------------------------------------------------------------------*/
                 .balign 4
                 .globl  __port_irq_entry
@@ -275,7 +279,10 @@ __port_irq_entry:
                 /* The hardware has already stacked the caller saved
                    registers. Interrupts of the fast class can preempt this
                    code at any point, they preserve every register and never
-                   touch MSCRATCH */
+                   touch MSCRATCH. Measured on a CH32V205, the manuals do
+                   not state it: after a nested interrupt MCAUSE is still
+                   the one of this handler, MEPC and MSTATUS still hold
+                   what this code has written */
 
                 /* To the interrupt stack, MSCRATCH keeps the thread sp */
                 csrrw   sp, mscratch, sp
@@ -373,10 +380,13 @@ __port_switch_from_isr:
                 /* The threshold of the resumed thread is put back, which
                    releases the kernel lock unless that thread was preempted
                    while taking it, and the thread is resumed by an MRET
-                   executed outside of any trap. MEPC and MSTATUS are not
-                   preserved across an interrupt taken here, so all
-                   interrupts are closed for these few instructions and
-                   reopened by the MRET itself (MPIE) */
+                   executed outside of any trap. Measured on a CH32V205, the
+                   manuals do not state it: such an MRET does not pop the
+                   hardware stack, the registers loaded here are kept.
+                   MEPC and MSTATUS are not preserved across an interrupt
+                   taken here, so all maskable interrupts are closed for
+                   these few instructions and reopened by the MRET itself
+                   (MPIE) */
                 .globl  __port_exit_from_isr
                 .type   __port_exit_from_isr, @function
 __port_exit_from_isr:

@@ -19,7 +19,7 @@
 /**
  * @file    RISCV-QINGKE/chcore.h
  * @brief   RISC-V QingKe port macros and structures.
- * @details Port for the WCH QingKe cores with the PFIC interrupt controller.
+ * @details Port for the WCH QingKe V3B core and its PFIC interrupt controller.
  *          The port has two modes, see @p RISCV_QINGKE_SIMPLIFIED_PRIORITY.
  *          In the compact mode hardware stacking and interrupts nesting are
  *          off and the kernel lock is the @p MIE bit of @p mstatus. In the
@@ -65,7 +65,7 @@
 #endif /* !defined(_FROM_ASM_) */
 
 /*===========================================================================*/
-/* Module pre-compile time settings.                                        */
+/* Module pre-compile time settings.                                         */
 /*===========================================================================*/
 
 /**
@@ -116,8 +116,12 @@
  *          When @p FALSE the port runs in its advanced mode: hardware
  *          stacking and nesting are on, the kernel lock is the PFIC priority
  *          threshold and the interrupts of the fast class are not masked by
- *          it. They are closed only for the few instructions that restore
- *          the context of a thread at the end of a preemption.
+ *          it. The port closes them in two places only: the few instructions
+ *          that restore the context of a thread at the end of a preemption
+ *          and the update of a VTF channel. @p port_disable() closes them
+ *          as well.
+ * @note    The setting is tested by C and by assembly modules: define it in
+ *          @p chconf.h or pass it to both, in @p UDEFS and in @p UADEFS.
  */
 #if !defined(RISCV_QINGKE_SIMPLIFIED_PRIORITY) || defined(__DOXYGEN__)
 #define RISCV_QINGKE_SIMPLIFIED_PRIORITY TRUE
@@ -140,6 +144,17 @@
 
 #if defined(CH_CFG_SMP_MODE) && (CH_CFG_SMP_MODE != FALSE)
 #error "SMP not supported by this port"
+#endif
+
+/* The thread start code is named after the port mode. The mode option is
+   tested by C and by assembly modules, which take their definitions from
+   UDEFS and from UADEFS: built for different modes they would still link,
+   into an image that cannot work. With the name depending on the mode that
+   link fails with an undefined reference to the thread start code.*/
+#if RISCV_QINGKE_SIMPLIFIED_PRIORITY == TRUE
+#define __port_thread_start             __port_thread_start_compact
+#else
+#define __port_thread_start             __port_thread_start_advanced
 #endif
 
 /**
@@ -284,7 +299,7 @@
 #define RISCV_QINGKE_KERNEL_THRESHOLD   0x80
 
 /**
- * @brief   Lowest priority, default of all interrupts after startup.
+ * @brief   Lowest priority, default of the interrupts after startup.
  */
 #define RISCV_QINGKE_LOWEST_PRIORITY    0xC0
 /** @} */
@@ -631,9 +646,14 @@ static inline bool port_is_isr_context(void) {
 
 /**
  * @brief   Kernel-lock action.
- * @details In this port this function disables interrupts globally.
- * @note    No interrupt is taken after this instruction, a following
- *          @p fence.i is not required.
+ * @details Compact mode: interrupts are disabled globally.<br>
+ *          Advanced mode: the PFIC threshold is raised to the kernel level,
+ *          the fast class stays enabled.
+ * @note    Compact mode: the reference manual asks for a @p fence.i after
+ *          masking the interrupts through a CSR, it is not used. Measured
+ *          on a CH32V205 with an interrupt swept in single cycle steps
+ *          across the instruction, from RAM and from flash, at 8 and at
+ *          192MHz: no interrupt is taken after it.
  */
 static inline void port_lock(void) {
 
@@ -653,7 +673,8 @@ static inline void port_lock(void) {
 
 /**
  * @brief   Kernel-unlock action.
- * @details In this port this function enables interrupts globally.
+ * @details Compact mode: interrupts are enabled globally.<br>
+ *          Advanced mode: the PFIC threshold is cleared.
  */
 static inline void port_unlock(void) {
 
@@ -710,10 +731,11 @@ static inline syssts_t __port_get_lock_status(void) {
 
 /**
  * @brief   Kernel-lock action from an interrupt handler.
- * @details Without interrupts nesting the handlers always run with
- *          interrupts globally disabled, only the logical lock state is
- *          recorded.
- * @note    Interrupts must never be enabled from a handler.
+ * @details Handlers of the kernel class never preempt each other: in the
+ *          compact mode they run with interrupts globally disabled, in the
+ *          advanced mode they share one preemption level. Only the logical
+ *          lock state is recorded.
+ * @note    A handler must change neither @p MIE nor the threshold.
  */
 static inline void port_lock_from_isr(void) {
 
@@ -723,7 +745,7 @@ static inline void port_lock_from_isr(void) {
 
 /**
  * @brief   Kernel-unlock action from an interrupt handler.
- * @details Interrupts stay globally disabled until the handler returns.
+ * @details Nothing changes in the hardware until the handler returns.
  */
 static inline void port_unlock_from_isr(void) {
 
@@ -743,8 +765,10 @@ static inline void port_disable(void) {
 
 /**
  * @brief   Disables the interrupt sources below kernel-level priority.
- * @note    Without interrupts nesting there is no interrupt class above
- *          the kernel, this is identical to @p port_disable().
+ * @note    Compact mode: there is no interrupt class above the kernel, this
+ *          is identical to @p port_disable().<br>
+ *          Advanced mode: the threshold is raised and @p MIE is set, the
+ *          fast class is enabled.
  */
 static inline void port_suspend(void) {
 
@@ -759,7 +783,8 @@ static inline void port_suspend(void) {
 /**
  * @brief   Enables all the interrupt sources.
  * @note    In this port it enables all the interrupt sources by setting
- *          the MIE bit in mstatus.
+ *          the MIE bit in mstatus, in the advanced mode after clearing the
+ *          PFIC threshold.
  */
 static inline void port_enable(void) {
 
