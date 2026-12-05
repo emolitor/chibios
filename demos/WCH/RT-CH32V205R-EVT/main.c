@@ -21,7 +21,7 @@
  * Everything is printed on USART1 (PA9 TX, PA10 RX, 115200-8-N-1) and also
  * kept in a RAM buffer, which is read back with a debug probe once the
  * application has parked itself, see the "status" word. The checks made
- * before the test suites print one line each, starting with "+++".
+ * before the test suites print their results in lines starting with "+++".
  */
 
 #include <string.h>
@@ -494,6 +494,226 @@ static void check_sio_events(void) {
 }
 
 /*
+ * Transmit notification on the console USART, without the buffering layer:
+ * each write must be followed by one callback when the data register is
+ * empty again, also when the frame leaves the register at once because the
+ * shift register is idle. The frames go out on the console line, the
+ * results are printed when the console has been restarted.
+ * - Probe: the first status read after a data write on an idle transmitter
+ *   from which the data register is found empty, and which of the first
+ *   four reads found it empty (a mask, bit 0 is the first read).
+ * - Case A: the thread puts the first frame of a line, the callback puts
+ *   one more frame for each notification.
+ * - Case B: a line sent as messages of one frame. The thread writes the
+ *   first one, each of the others is started by the thread enabling the
+ *   event and is written by the callback, which disables the event again.
+ * - Case C: a callback that enables the event again without writing is not
+ *   called again.
+ * The driver start enables all the events and the empty data register is
+ * notified at once, before a callback can be set: enabling the event does
+ * not notify it again, a transmission is started by writing.
+ */
+#define SIO_NOTIFY_FRAMES           64U
+#define SIO_NOTIFY_PROBE_LIMIT      100000U
+#define SIO_NOTIFY_CALLS_LIMIT      1000U
+
+static const char sio_notify_line_a[] =
+  "A:0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx\r\n";
+static const char sio_notify_line_b[] =
+  "B:0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx\r\n";
+
+static volatile struct {
+  const uint8_t             *next;              /* Next frame to write.*/
+  uint32_t                  left;               /* Frames to write.*/
+  uint32_t                  written;            /* Frames written.*/
+  uint32_t                  calls;              /* Callbacks served.*/
+} sio_notify;
+
+static void sio_notify_put(hal_sio_driver_c *siop) {
+
+  if ((sio_notify.left > 0U) && !sioIsTXFullX(siop)) {
+    sioPutX(siop, (uint_fast16_t)*sio_notify.next);
+    sio_notify.next++;
+    sio_notify.left--;
+    sio_notify.written++;
+  }
+}
+
+static void sio_notify_put_cb(void *ip) {
+
+  sio_notify.calls++;
+  sio_notify_put((hal_sio_driver_c *)ip);
+}
+
+static void sio_notify_write_cb(void *ip) {
+  hal_sio_driver_c *siop = (hal_sio_driver_c *)ip;
+  size_t n;
+
+  sio_notify.calls++;
+  n = sioAsyncWriteX(siop, sio_notify.next, (size_t)sio_notify.left);
+  sio_notify.next    += n;
+  sio_notify.left    -= (uint32_t)n;
+  sio_notify.written += (uint32_t)n;
+  if (sio_notify.left == 0U) {
+    sioClearEnableFlagsX(siop, SIO_EV_TX_NOTFULL);
+  }
+}
+
+static void sio_notify_idle_cb(void *ip) {
+  hal_sio_driver_c *siop = (hal_sio_driver_c *)ip;
+
+  /* The limit ends the check if the callback is called over and over.*/
+  sio_notify.calls++;
+  if (sio_notify.calls < SIO_NOTIFY_CALLS_LIMIT) {
+    sioSetEnableFlagsX(siop, SIO_EV_TX_NOTFULL);
+  }
+}
+
+static void check_sio_tx_notify(void) {
+  static const uint8_t eol[2] = {(uint8_t)'\r', (uint8_t)'\n'};
+  uint32_t i, t0, reads, cycles, mask, first[4];
+  uint32_t a_written, a_calls, b_written, b_calls, c_calls;
+  size_t n;
+  msg_t msg;
+  bool started;
+
+  reads = cycles = mask = 0U;
+  a_written = a_calls = b_written = b_calls = c_calls = 0U;
+
+  /* The console sends what it has buffered, then it is stopped.*/
+  chThdSleepMilliseconds(20);
+  drvStop(&bsio1);
+  started = (bool)(drvStart(&SIOD1, NULL) == HAL_RET_SUCCESS);
+  if (started) {
+
+    /* No events, and the idle frame sent after the start is over: the
+       transmitter is idle and the data register is empty.*/
+    sioWriteEnableFlags(&SIOD1, SIO_EV_NONE);
+    chThdSleepMilliseconds(2);
+
+    /* Probe. The registers are accessed directly, the driver would put its
+       own code between the write and the reads: the first four reads follow
+       the write one after the other, then the register is polled. The line
+       feed ends what is on the console line.*/
+    chSysLock();
+    t0 = chSysGetRealtimeCounterX();
+    USART1->DATAR = (uint32_t)'\n';
+    first[0] = USART1->STATR;
+    first[1] = USART1->STATR;
+    first[2] = USART1->STATR;
+    first[3] = USART1->STATR;
+    reads = 5U;
+    while (((USART1->STATR & USART_STATR_TXE) == 0U) &&
+           (reads < SIO_NOTIFY_PROBE_LIMIT)) {
+      reads++;
+    }
+    cycles = chSysGetRealtimeCounterX() - t0;
+    chSysUnlock();
+
+    /* The read reported is the first one from which all the reads found
+       the register empty: an earlier read that found it empty, followed by
+       one that found it full, saw the state from before the write. The
+       first four reads are reported as they are too, bit 0 is the first.*/
+    if (reads == 5U) {
+      while ((reads > 1U) &&
+             ((first[reads - 2U] & USART_STATR_TXE) != 0U)) {
+        reads--;
+      }
+    }
+    for (i = 0U; i < 4U; i++) {
+      if ((first[i] & USART_STATR_TXE) != 0U) {
+        mask |= 1U << i;
+      }
+    }
+    chThdSleepMilliseconds(2);
+
+    /* Case A. The frame put here goes to the idle shift register.*/
+    sio_notify.next    = (const uint8_t *)sio_notify_line_a;
+    sio_notify.left    = SIO_NOTIFY_FRAMES;
+    sio_notify.written = 0U;
+    sio_notify.calls   = 0U;
+    drvSetCallbackX(&SIOD1, sio_notify_put_cb);
+    sioWriteEnableFlags(&SIOD1, SIO_EV_TX_NOTFULL);
+    chSysLock();
+    sio_notify_put(&SIOD1);
+    chSysUnlock();
+    chThdSleepMilliseconds(20);
+    a_written = sio_notify.written;
+    a_calls   = sio_notify.calls;
+
+    /* Case B. The transmitter is idle before each message, 2ms are more
+       than ten frames.*/
+    sioWriteEnableFlags(&SIOD1, SIO_EV_NONE);
+    drvSetCallbackX(&SIOD1, sio_notify_write_cb);
+    sio_notify.left    = 0U;
+    sio_notify.calls   = 0U;
+    sio_notify.written = (uint32_t)sioAsyncWriteX(
+                           &SIOD1, (const uint8_t *)sio_notify_line_b, 1U);
+    for (i = 1U; i < SIO_NOTIFY_FRAMES; i++) {
+      chThdSleepMilliseconds(2);
+      sio_notify.next = (const uint8_t *)&sio_notify_line_b[i];
+      sio_notify.left = 1U;
+      sioSetEnableFlags(&SIOD1, SIO_EV_TX_NOTFULL);
+    }
+    chThdSleepMilliseconds(2);
+    b_written = sio_notify.written;
+    b_calls   = sio_notify.calls;
+
+    /* Case C. The frames written here make the next empty data register
+       a new event, which is notified when the event is enabled.*/
+    sioWriteEnableFlags(&SIOD1, SIO_EV_NONE);
+    drvSetCallbackX(&SIOD1, sio_notify_idle_cb);
+    n = sioAsyncWriteX(&SIOD1, eol, sizeof eol);
+    chThdSleepMilliseconds(2);
+    if (n < sizeof eol) {
+      (void)sioAsyncWriteX(&SIOD1, &eol[n], sizeof eol - n);
+      chThdSleepMilliseconds(2);
+    }
+    sio_notify.calls = 0U;
+    sioWriteEnableFlags(&SIOD1, SIO_EV_TX_NOTFULL);
+    chThdSleepMilliseconds(10);
+    c_calls = sio_notify.calls;
+    drvStop(&SIOD1);
+  }
+  msg = drvStart(&bsio1, NULL);
+  chDbgAssert(msg == HAL_RET_SUCCESS, "buffered SIO restart failed");
+
+  /* The line fits in the RAM log line, verdict included.*/
+  print("\r\n+++ sio tx notify probe: register empty from status read ");
+  print_u(reads);
+  print(", first four reads mask ");
+  print_u(mask);
+  print(", the reads took ");
+  print_u(cycles);
+  print(" cycles");
+  print_result(started && (reads < SIO_NOTIFY_PROBE_LIMIT));
+  print("+++ sio tx notify A: frames ");
+  print_u(a_written);
+  print(" callbacks ");
+  print_u(a_calls);
+  print(", expected ");
+  print_u(SIO_NOTIFY_FRAMES);
+  print(" and ");
+  print_u(SIO_NOTIFY_FRAMES);
+  print_result((a_written == SIO_NOTIFY_FRAMES) &&
+               (a_calls == SIO_NOTIFY_FRAMES));
+  print("+++ sio tx notify B: frames ");
+  print_u(b_written);
+  print(" callbacks ");
+  print_u(b_calls);
+  print(", expected ");
+  print_u(SIO_NOTIFY_FRAMES);
+  print(" and ");
+  print_u(SIO_NOTIFY_FRAMES - 1U);
+  print_result((b_written == SIO_NOTIFY_FRAMES) &&
+               (b_calls == (SIO_NOTIFY_FRAMES - 1U)));
+  print("+++ sio tx notify C: callbacks ");
+  print_u(c_calls);
+  print(" with nothing written, expected 1");
+  print_result(c_calls == 1U);
+}
+
+/*
  * Ticks served late: the tick interrupt is held off for five and a half
  * periods, the system time must not fall behind the realtime counter.
  */
@@ -627,6 +847,7 @@ int main(void) {
   check_pal();
   check_sio_tx();
   check_sio_events();
+  check_sio_tx_notify();
   check_tick_late();
 
   chThdCreateStatic(waThread1, sizeof waThread1, NORMALPRIO + 1, Thread1,

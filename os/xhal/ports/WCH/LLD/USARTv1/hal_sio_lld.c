@@ -797,11 +797,9 @@ size_t sio_lld_write(SIODriver *siop, const uint8_t *buffer, size_t n) {
   wr = 0U;
   while (true) {
 
-    /* If the TX FIFO has been filled then the interrupt is enabled again.
-       The status read followed by the data write is also the sequence that
-       clears the transmission complete flag.*/
+    /* TX FIFO full condition. The status read followed by the data write
+       is also the sequence that clears the transmission complete flag.*/
     if (sio_lld_is_tx_full(siop)) {
-      usart_enable_tx_irq(siop);
       break;
     }
 
@@ -814,10 +812,15 @@ size_t sio_lld_write(SIODriver *siop, const uint8_t *buffer, size_t n) {
     wr++;
   }
 
-  /* A new transmission has a new end to report and to be notified.*/
+  /* A new transmission has a new end to report and to be notified. The
+     data register has been filled and the interrupt is enabled again, also
+     when the last frame has left it already for an idle shift register:
+     see sio_lld_put(). When nothing is written there is nothing to enable:
+     a register found full was filled by a write that did it.*/
   if (wr > 0U) {
     siop->txend_acked = false;
     siop->delivered  &= ~USART_STATR_TC;
+    usart_enable_tx_irq(siop);
   }
   usart_enable_tx_end_irq(siop);
 
@@ -875,10 +878,10 @@ void sio_lld_put(SIODriver *siop, uint_fast16_t data) {
   siop->txend_acked  = false;
   siop->delivered   &= ~USART_STATR_TC;
 
-  /* If the TX FIFO has been filled then the interrupt is enabled again.*/
-  if (sio_lld_is_tx_full(siop)) {
-    usart_enable_tx_irq(siop);
-  }
+  /* The data register has been filled and the interrupt is enabled again,
+     also when the frame has left it already for an idle shift register:
+     the register is empty again, which is a new event.*/
+  usart_enable_tx_irq(siop);
 
   /* A new transmission has a new end to be notified.*/
   usart_enable_tx_end_irq(siop);
