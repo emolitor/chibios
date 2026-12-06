@@ -2074,21 +2074,21 @@ typedef struct {
 #define FLASH_CTLR_FLOCK_Pos                    15U
 #define FLASH_CTLR_FLOCK_Msk                    (0x1U << FLASH_CTLR_FLOCK_Pos)
 #define FLASH_CTLR_FLOCK                        FLASH_CTLR_FLOCK_Msk
-#define FLASH_CTLR_PTPG_Pos                     16U
-#define FLASH_CTLR_PTPG_Msk                     (0x1U << FLASH_CTLR_PTPG_Pos)
-#define FLASH_CTLR_PTPG                         FLASH_CTLR_PTPG_Msk
-#define FLASH_CTLR_PTER_Pos                     17U
-#define FLASH_CTLR_PTER_Msk                     (0x1U << FLASH_CTLR_PTER_Pos)
-#define FLASH_CTLR_PTER                         FLASH_CTLR_PTER_Msk
+#define FLASH_CTLR_FTPG_Pos                     16U
+#define FLASH_CTLR_FTPG_Msk                     (0x1U << FLASH_CTLR_FTPG_Pos)
+#define FLASH_CTLR_FTPG                         FLASH_CTLR_FTPG_Msk
+#define FLASH_CTLR_FTER_Pos                     17U
+#define FLASH_CTLR_FTER_Msk                     (0x1U << FLASH_CTLR_FTER_Pos)
+#define FLASH_CTLR_FTER                         FLASH_CTLR_FTER_Msk
 #define FLASH_CTLR_BUFLOAD_Pos                  18U
 #define FLASH_CTLR_BUFLOAD_Msk                  (0x1U << FLASH_CTLR_BUFLOAD_Pos)
 #define FLASH_CTLR_BUFLOAD                      FLASH_CTLR_BUFLOAD_Msk
 #define FLASH_CTLR_BUFRST_Pos                   19U
 #define FLASH_CTLR_BUFRST_Msk                   (0x1U << FLASH_CTLR_BUFRST_Pos)
 #define FLASH_CTLR_BUFRST                       FLASH_CTLR_BUFRST_Msk
-#define FLASH_CTLR_BER32_Pos                    23U
-#define FLASH_CTLR_BER32_Msk                    (0x1U << FLASH_CTLR_BER32_Pos)
-#define FLASH_CTLR_BER32                        FLASH_CTLR_BER32_Msk
+#define FLASH_CTLR_BER64_Pos                    23U
+#define FLASH_CTLR_BER64_Msk                    (0x1U << FLASH_CTLR_BER64_Pos)
+#define FLASH_CTLR_BER64                        FLASH_CTLR_BER64_Msk
 
 /* FLASH_ADDR */
 #define FLASH_ADDR_FAR_Pos                      0U
