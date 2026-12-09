@@ -31,7 +31,10 @@
  * - requests answered after a delay or with a data stage, for a host that
  *   gives up on a request, and probes of the controller (wake-up, detach
  *   while suspended or with a request not served, masked interrupt,
- *   register widths) whose results are read back with VREQ_GET_PROBE;
+ *   register widths) whose results are read back with VREQ_GET_PROBE, and
+ *   two more (a SETUP packet with a bulk IN completion pending, a suspend
+ *   that follows a bus reset with the interrupt masked) read back with
+ *   VREQ_GET_PROBE2;
  * - a thread that measures the time from each bus reset to the link being
  *   ready;
  * - once in a high speed test mode, entered on request of the host, the
@@ -107,6 +110,16 @@
 #define VREQ_DETACH_LATCHED     0x0EU   /* Detach with a request not served,
                                            time to wait for it, ms, in
                                            wValue.                          */
+#define VREQ_MASK_BULK_IN       0x0FU   /* Time masked after the bulk IN
+                                           transfer has completed, ms, in
+                                           wValue.                          */
+#define VREQ_GET_PROBE2         0x10U   /* IN, the probe2 structure.        */
+#define VREQ_RESET_SUSPEND      0x11U   /* Attach with the interrupt masked
+                                           until the bus is suspended, time
+                                           to wait for that, s, in wValue,
+                                           wIndex 1: the suspend flag is
+                                           cleared before the interrupt is
+                                           enabled.                         */
 
 /* Largest data stage of the requests that carry data.*/
 #define VREQ_DATA_SIZE          256U
@@ -116,6 +129,15 @@
 
 /* Time detached by VREQ_DETACH_LATCHED, ms.*/
 #define DETACH_LATCHED_MS       2000U
+
+/* Longest wait of VREQ_MASK_BULK_IN for the host to read, ms.*/
+#define MASK_BULK_IN_WAIT_MS    1000U
+
+/* Time detached by VREQ_RESET_SUSPEND, before and after, ms.*/
+#define RESET_SUSPEND_DETACH_MS 500U
+
+/* Time the bus must stay suspended for VREQ_RESET_SUSPEND, ms.*/
+#define RESET_SUSPEND_HOLD_MS   1000U
 
 /* A result for something that did not happen.*/
 #define PROBE_NEVER             0xFFFFFFFFU
@@ -304,6 +326,62 @@ struct probe {
 };
 
 static struct probe probe;
+
+#define PROBE2_MAGIC            0x33505557U     /* "WUP3" */
+
+/* Returned by VREQ_GET_PROBE2, keep the layout.*/
+struct probe2 {
+  uint32_t                  magic;
+  /* Interrupt masked with a bulk IN completion pending, see
+     VREQ_MASK_BULK_IN. The values after the counts are those of the last
+     run.*/
+  uint32_t                  mbi_runs;           /* Times executed.          */
+  uint32_t                  mbi_no_in;          /* The host did not read
+                                                   within the wait.         */
+  uint32_t                  mbi_hits;           /* A SETUP packet received
+                                                   with the completion still
+                                                   pending.                 */
+  uint32_t                  mbi_wait_ms;        /* Wait for the host's read,
+                                                   PROBE_NEVER if none.     */
+  uint32_t                  mbi_loops;          /* Polls in the time masked
+                                                   after it.                */
+  uint32_t                  mbi_gap;            /* Polls before the SETUP
+                                                   packet, PROBE_NEVER if
+                                                   none.                    */
+  uint32_t                  mbi_gap_min;        /* Smallest one.            */
+  uint32_t                  mbi_regs;           /* At that poll: endpoint
+                                                   zero RX_CTRL, TX_CTRL,
+                                                   bulk TX_CTRL and INT_FG,
+                                                   lowest byte first.       */
+  uint32_t                  mbi_end;            /* The same when the
+                                                   interrupt is enabled.    */
+  /* Bus reset then suspend with the interrupt masked, see
+     VREQ_RESET_SUSPEND. Times since the attach, PROBE_NEVER if it did not
+     happen.*/
+  uint32_t                  rs_runs;            /* Times executed.          */
+  uint32_t                  rs_reset_ms;        /* Reset flag seen.         */
+  uint32_t                  rs_active_ms;       /* Bus not suspended after
+                                                   that.                    */
+  uint32_t                  rs_suspend_ms;      /* Bus suspended after
+                                                   that.                    */
+  uint32_t                  rs_before;          /* Before the interrupt is
+                                                   enabled: INT_FG, MIS_ST,
+                                                   endpoint zero RX_CTRL,
+                                                   lowest byte first.       */
+  uint32_t                  rs_after;           /* 50ms later: INT_FG,
+                                                   MIS_ST, the suspended
+                                                   flag of the low level
+                                                   driver, the state of the
+                                                   driver.                  */
+  uint32_t                  rs_resets;          /* Events counted in those
+                                                   50ms: bus resets...      */
+  uint32_t                  rs_suspends;        /* ...suspends...           */
+  uint32_t                  rs_wakeups;         /* ...wake-ups...           */
+  uint32_t                  rs_setups;          /* ...and SETUP packets
+                                                   served.                  */
+};
+
+static struct probe2 probe2;
 
 #define FAILURE_MAGIC           0x4C494146U     /* "FAIL" */
 
@@ -972,6 +1050,16 @@ static msg_t test_setup(void *ip, bool *handledp) {
     return usbEp0Reply(usbp, (const uint8_t *)&reply, sizeof reply);
   }
 
+  if ((req[0] == 0xC0U) && (req[1] == VREQ_GET_PROBE2)) {
+    static struct probe2 reply2;
+
+    chSysLock();
+    reply2 = probe2;
+    chSysUnlock();
+
+    return usbEp0Reply(usbp, (const uint8_t *)&reply2, sizeof reply2);
+  }
+
   /* The data counts up from the low byte of wIndex: an answer that reaches
      the wrong request is recognized by the host.*/
   if ((req[0] == 0xC0U) && (req[1] == VREQ_DELAY_REPLY) &&
@@ -1052,6 +1140,8 @@ static msg_t test_setup(void *ip, bool *handledp) {
     case VREQ_MASK_IRQ:
     case VREQ_PROBE_DMA:
     case VREQ_DETACH_LATCHED:
+    case VREQ_MASK_BULK_IN:
+    case VREQ_RESET_SUSPEND:
       /* One command at a time, the host is told.*/
       if (command_pending) {
         break;
@@ -1480,6 +1570,178 @@ static void probe_detach_latched(unsigned time) {
 }
 
 /*
+ * A SETUP packet received while the completion of a bulk IN transfer is
+ * pending. The host has sent a transfer to the bulk endpoint and has not
+ * read the echo: the interrupt of the controller is masked, the host reads,
+ * and the interrupt stays masked for the time asked for from that moment.
+ * The host sends a control request in that time. The question is whether
+ * the controller takes the SETUP packet with the completion pending and
+ * whether the driver then serves both, which the host checks.
+ */
+static void probe_mask_bulk_in(unsigned time) {
+  wch_usbhs_t *u = USBD1.usbhs;
+  systime_t start;
+  uint32_t ms, waited, loops, gap, regs, end;
+  uint8_t rx;
+
+  waited = PROBE_NEVER;
+  loops  = 0U;
+  gap    = PROBE_NEVER;
+  regs   = 0U;
+
+  qingke_irq_disable(CH32_USBHS_NUMBER);
+  start = chVTGetSystemTime();
+  do {
+    ms = probe_elapsed(start);
+    if ((u->UEP[BULK_EP].TX_CTRL & USBHS_EP_DONE) != 0U) {
+      waited = ms;
+      break;
+    }
+  } while (ms < MASK_BULK_IN_WAIT_MS);
+
+  if (waited != PROBE_NEVER) {
+    start = chVTGetSystemTime();
+    do {
+      rx = u->UEP[0].RX_CTRL;
+      if ((gap == PROBE_NEVER) &&
+          ((rx & (USBHS_EP_DONE | USBHS_EP_R_SETUP_IS)) ==
+           (USBHS_EP_DONE | USBHS_EP_R_SETUP_IS))) {
+        gap  = loops;
+        regs = (uint32_t)rx | ((uint32_t)u->UEP[0].TX_CTRL << 8) |
+               ((uint32_t)u->UEP[BULK_EP].TX_CTRL << 16) |
+               ((uint32_t)u->INT_FG << 24);
+      }
+      loops++;
+    } while (probe_elapsed(start) < (uint32_t)time);
+  }
+  end = (uint32_t)u->UEP[0].RX_CTRL | ((uint32_t)u->UEP[0].TX_CTRL << 8) |
+        ((uint32_t)u->UEP[BULK_EP].TX_CTRL << 16) |
+        ((uint32_t)u->INT_FG << 24);
+
+  /* The results are complete before a request can be served again.*/
+  probe2.mbi_runs++;
+  probe2.mbi_wait_ms = waited;
+  probe2.mbi_loops   = loops;
+  probe2.mbi_gap     = gap;
+  probe2.mbi_regs    = regs;
+  probe2.mbi_end     = end;
+  if (waited == PROBE_NEVER) {
+    probe2.mbi_no_in++;
+  }
+  if ((gap != PROBE_NEVER) && ((regs & (USBHS_EP_DONE << 16)) != 0U)) {
+    probe2.mbi_hits++;
+    if (gap < probe2.mbi_gap_min) {
+      probe2.mbi_gap_min = gap;
+    }
+  }
+  qingke_irq_enable(CH32_USBHS_NUMBER);
+}
+
+/*
+ * A bus reset followed by a suspend, both found pending by the driver. The
+ * device detaches, masks the interrupt of its controller and attaches: the
+ * host resets the bus, its requests get no answer and it gives the device
+ * up, which leaves the bus suspended. The interrupt is enabled then, with
+ * the reset flag, the suspend flag and usually a SETUP packet pending. The
+ * question is the state the driver ends in. The device then detaches and
+ * attaches once more for the host to enumerate it.
+ * On request the suspend flag is cleared before the interrupt is enabled:
+ * the driver cannot know of the suspend then, for a host test that must
+ * tell.
+ */
+static void probe_reset_suspend(unsigned time, bool clear) {
+  wch_usbhs_t *u = USBD1.usbhs;
+  systime_t start;
+  uint32_t ms, limit, reset, active, suspend, before, after;
+  uint32_t resets, suspends, wakeups, setups;
+  uint8_t fg, st;
+
+  reset   = PROBE_NEVER;
+  active  = PROBE_NEVER;
+  suspend = PROBE_NEVER;
+  limit   = (uint32_t)time * 1000U;
+
+  usbDisconnectBus(&USBD1);
+  chThdSleepMilliseconds(RESET_SUSPEND_DETACH_MS);
+  qingke_irq_disable(CH32_USBHS_NUMBER);
+  counters.reconnects++;
+  usbConnectBus(&USBD1);
+  start = chVTGetSystemTime();
+  while (true) {
+    fg = u->INT_FG;
+    st = u->MIS_ST;
+    ms = probe_elapsed(start);
+    if (reset == PROBE_NEVER) {
+      if ((fg & USBHS_INT_BUS_RST) != 0U) {
+        reset = ms;
+      }
+    }
+    else if (active == PROBE_NEVER) {
+      if ((st & USBHS_MIS_ST_SUSPEND) == 0U) {
+        active = ms;
+      }
+    }
+    else if (((st & USBHS_MIS_ST_SUSPEND) != 0U) &&
+             ((fg & USBHS_INT_SUSPEND) != 0U)) {
+      /* The bus also reads suspended for a while during the enumeration:
+         the suspend that counts is one that lasts.*/
+      if (suspend == PROBE_NEVER) {
+        suspend = ms;
+      }
+      else if ((ms - suspend) >= RESET_SUSPEND_HOLD_MS) {
+        break;
+      }
+    }
+    else {
+      suspend = PROBE_NEVER;
+    }
+    if (ms >= limit) {
+      break;
+    }
+    chThdSleepMilliseconds(1);
+  }
+
+  if ((suspend != PROBE_NEVER) &&
+      ((probe_elapsed(start) - suspend) < RESET_SUSPEND_HOLD_MS)) {
+    suspend = PROBE_NEVER;
+  }
+  if (clear) {
+    u->INT_FG = USBHS_INT_SUSPEND;
+  }
+  chSysLock();
+  before   = (uint32_t)u->INT_FG | ((uint32_t)u->MIS_ST << 8) |
+             ((uint32_t)u->UEP[0].RX_CTRL << 16);
+  resets   = counters.resets;
+  suspends = counters.suspends;
+  wakeups  = counters.wakeups;
+  setups   = counters.setups;
+  chSysUnlock();
+  qingke_irq_enable(CH32_USBHS_NUMBER);
+
+  chThdSleepMilliseconds(50);
+  chSysLock();
+  after = (uint32_t)u->INT_FG | ((uint32_t)u->MIS_ST << 8) |
+          (USBD1.suspended ? (1U << 16) : 0U) |
+          ((uint32_t)drvGetStateX(&USBD1) << 24);
+  probe2.rs_runs++;
+  probe2.rs_reset_ms   = reset;
+  probe2.rs_active_ms  = active;
+  probe2.rs_suspend_ms = suspend;
+  probe2.rs_before     = before;
+  probe2.rs_after      = after;
+  probe2.rs_resets     = counters.resets - resets;
+  probe2.rs_suspends   = counters.suspends - suspends;
+  probe2.rs_wakeups    = counters.wakeups - wakeups;
+  probe2.rs_setups     = counters.setups - setups;
+  chSysUnlock();
+
+  usbDisconnectBus(&USBD1);
+  chThdSleepMilliseconds(RESET_SUSPEND_DETACH_MS);
+  counters.reconnects++;
+  usbConnectBus(&USBD1);
+}
+
+/*
  * The options and the compiler of the image, for a host that checks what
  * it is testing.
  */
@@ -1577,6 +1839,8 @@ int main(void) {
 
   counters.magic = COUNTERS_MAGIC;
   probe.magic    = PROBE_MAGIC;
+  probe2.magic   = PROBE2_MAGIC;
+  probe2.mbi_gap_min = PROBE_NEVER;
   probe.build    = probe_build();
   usb_failure.magic = FAILURE_MAGIC;
   usb_failure.build = probe.build;
@@ -1673,6 +1937,12 @@ int main(void) {
       break;
     case VREQ_DETACH_LATCHED:
       probe_detach_latched(command_value);
+      break;
+    case VREQ_MASK_BULK_IN:
+      probe_mask_bulk_in(command_value);
+      break;
+    case VREQ_RESET_SUSPEND:
+      probe_reset_suspend(command_value, (bool)((command_index & 1U) != 0U));
       break;
     default:
       break;
