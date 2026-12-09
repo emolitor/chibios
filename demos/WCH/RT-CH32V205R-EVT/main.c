@@ -783,6 +783,67 @@ static void check_sio_rx_idle(void) {
   chDbgAssert(msg == HAL_RET_SUCCESS, "buffered SIO restart failed");
 }
 
+#if defined(DEMO_RX_IDLE_LATE)
+static virtual_timer_t late_vt;
+static volatile uint32_t late_statr;
+
+static void late_cb(virtual_timer_t *vtp, void *p) {
+
+  (void)vtp;
+  (void)p;
+  late_statr = USART1->STATR;
+  qingke_irq_enable(CH32_USART1_NUMBER);
+}
+
+/*
+ * Receiver idle notification with the interrupt served late, for a test
+ * tool (tests/sio_idle_late.sh): the vector of the console USART is masked
+ * for 600ms while the tool sends one byte, the received data and the idle
+ * line are then both new when the interrupt is served. The thread waiting
+ * for the idle line must be woken by it and not wait for its timeout.
+ */
+static void check_sio_rx_idle_late(void) {
+  systime_t start;
+  uint32_t waited, byte;
+  msg_t msg;
+
+  print("+++ sio rx idle late: send one byte now\r\n");
+  chThdSleepMilliseconds(20);
+  drvStop(&bsio1);
+  msg    = MSG_RESET;
+  waited = 0U;
+  byte   = 0xFFFFU;
+  late_statr = 0U;
+  if (drvStart(&SIOD1, NULL) == HAL_RET_SUCCESS) {
+    qingke_irq_disable(CH32_USART1_NUMBER);
+    chVTObjectInit(&late_vt);
+    chVTSet(&late_vt, TIME_MS2I(600), late_cb, NULL);
+    start  = chVTGetSystemTime();
+    msg    = sioSynchronizeRXIdle(&SIOD1, TIME_S2I(3));
+    waited = (uint32_t)TIME_I2MS(chTimeDiffX(start, chVTGetSystemTime()));
+    chSysLock();
+    if (!sioIsRXEmptyX(&SIOD1)) {
+      byte = (uint32_t)sioGetX(&SIOD1);
+    }
+    chSysUnlock();
+    chVTReset(&late_vt);
+    drvStop(&SIOD1);
+  }
+  (void)drvStart(&bsio1, NULL);
+  print("+++ sio rx idle late: status ");
+  print_u(late_statr);
+  print(" when served, wait ended with ");
+  print_u((uint32_t)msg);
+  print(" after ");
+  print_u(waited);
+  print(" ms, byte ");
+  print_u(byte);
+  print("\r\n");
+  /* The line must have left before the console is stopped again.*/
+  chThdSleepMilliseconds(50);
+}
+#endif /* defined(DEMO_RX_IDLE_LATE) */
+
 /*
  * LED blinker thread.
  */
@@ -867,6 +928,9 @@ int main(void) {
      disturbs the program, which only matters to the echo loop below.*/
   test_log.status = 1U;
 
+#if defined(DEMO_RX_IDLE_LATE)
+  check_sio_rx_idle_late();
+#endif
   check_sio_rx_idle();
 
   /* Echo of whatever is received on the console. The event flags of the
