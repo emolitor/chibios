@@ -1508,8 +1508,13 @@ void usb_lld_serve_interrupt(hal_usb_driver_c *usbp) {
     usb_latch_speed(usbp);
   }
 
-  /* Suspend and resume share one flag, which is raised over and over while
-     the condition lasts: only the changes are notified.*/
+  /* Suspend and resume share one flag and the flag does not say which: the
+     state is read from MIS_ST and only its changes are notified. Measured
+     on the CH32V205: entering suspend raises the flag once with MIS_ST
+     already updated. Leaving it raises the flag while MIS_ST still reads
+     suspended, the bit clears within 10 microseconds, and on a resume the
+     flag is then raised a second time. A bus reset that ends a suspend
+     raises it once only, the reset handling clears the state.*/
   if ((flags & USBHS_INT_SUSPEND) != 0U) {
     u->INT_FG = (uint8_t)USBHS_INT_SUSPEND;
     suspended = (bool)((u->MIS_ST & USBHS_MIS_ST_SUSPEND) != 0U);

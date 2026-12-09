@@ -38,6 +38,10 @@
  *          does it on a @p SET_INTERFACE request of a configured device.
  *          The support can come back together with a test of isochronous
  *          transfers.
+ * @note    Link power management (LPM) is not supported: the controller's
+ *          LPM enable bit is left clear and its LPM events are not handled.
+ *          An application that has a BOS descriptor must not advertise the
+ *          LPM capability in it.
  *
  * @addtogroup USB
  * @{
@@ -123,6 +127,10 @@
  *          packet sizes of the endpoint for the OUT direction, both rounded
  *          up to a multiple of four. An endpoint that does not fit is not
  *          enabled and the driver goes in the @p USB_ERROR state.
+ * @note    The default holds one pair of bulk endpoints at high speed, 512
+ *          bytes each way, and 512 bytes more. Two such pairs take 2048
+ *          bytes, and so does one endpoint with a 1024 bytes IN direction
+ *          and an OUT direction of any size.
  */
 #if !defined(CH32_USB_USBHS_BUFFERS_SIZE) || defined(__DOXYGEN__)
 #define CH32_USB_USBHS_BUFFERS_SIZE         1536U
@@ -283,7 +291,8 @@ typedef struct {
   wch_usbhs_t                   *usbhs;                                     \
   /* Next allocation offset in the endpoint buffers pool.*/                 \
   uint16_t                      noffset;                                    \
-  /* The bus is in suspend state, the suspend interrupt reports levels.*/   \
+  /* The bus is in suspend state: MIS_ST as read at the last suspend        \
+     interrupt, cleared by a bus reset and when the device is detached.*/   \
   bool                          suspended;                                  \
   /* The link is up, the negotiated speed is known.*/                       \
   bool                          link_ready;                                 \

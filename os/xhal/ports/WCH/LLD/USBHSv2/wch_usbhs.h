@@ -158,7 +158,15 @@ typedef struct {
  * @name    Other registers fields
  * @{
  */
+#define USBHS_LPM_DATA_MASK             0x07FFU     /**< LPM token data.    */
+#define USBHS_LPM_DATA_BUSY             (1U << 15)  /**< LPM busy.          */
+#define USBHS_INT_ST_EP_MASK            (7U << 0)   /**< Endpoint number.   */
+#define USBHS_INT_ST_EP_DIR             (1U << 4)   /**< 1 = IN transfer.   */
 #define USBHS_FRAME_NO_MASK             0x07FFU     /**< Frame number.      */
+#define USBHS_FRAME_NO_MFRAME_POS       13U         /**< Microframe position.*/
+/** Microframe number.*/
+#define USBHS_FRAME_NO_MFRAME_MASK      (7U << USBHS_FRAME_NO_MFRAME_POS)
+#define USBHS_BUS_WAKEUP                (1U << 0)   /**< USB wake-up.       */
 #define USBHS_BUS_DP_ST                 (1U << 2)   /**< D+ line state.     */
 #define USBHS_BUS_DM_ST                 (1U << 3)   /**< D- line state.     */
 #define USBHS_WAKE_CTRL_REMOTE_WKUP     (1U << 0)   /**< Remote wakeup.     */
@@ -185,15 +193,22 @@ typedef struct {
  *          bit set, a completion arrived after the register was read
  *          would be lost otherwise. The NAK_ACT flag is not used by the
  *          driver and is always written as zero.
+ * @note    The toggle field is two bits wide on the endpoints 1 to 7 only.
+ *          On endpoint zero the toggle is bit 2 alone: bit 3 is the SETUP
+ *          flag in @p RX_CTRL and is reserved in @p TX_CTRL, the two bits
+ *          mask must not be applied there.
  * @{
  */
 #define USBHS_EP_RES_MASK               (3U << 0)
 #define USBHS_EP_RES_NAK                (0U << 0)   /**< Answers NAK.       */
 #define USBHS_EP_RES_STALL              (1U << 0)   /**< Answers STALL.     */
 #define USBHS_EP_RES_ACK                (2U << 0)   /**< Data, or ACK.      */
-#define USBHS_EP_TOG_MASK               (3U << 2)
+#define USBHS_EP_TOG_MASK               (3U << 2)   /**< EP1...EP7 only.    */
+#define USBHS_EP0_TOG_MASK              (1U << 2)   /**< EP0.               */
 #define USBHS_EP_TOG_DATA0              (0U << 2)
 #define USBHS_EP_TOG_DATA1              (1U << 2)
+#define USBHS_EP_TOG_DATA2              (2U << 2)   /**< EP1...EP7 only.    */
+#define USBHS_EP_TOG_MDATA              (3U << 2)   /**< EP1...EP7 only.    */
 #define USBHS_EP_R_SETUP_IS             (1U << 3)   /**< EP0, SETUP packet. */
 #define USBHS_EP_R_TOG_MATCH            (1U << 4)   /**< PID as expected.   */
 #define USBHS_EP_R_NAK_TOG              (1U << 5)   /**< PID of NAKed data. */
