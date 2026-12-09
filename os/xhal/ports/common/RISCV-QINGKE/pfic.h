@@ -63,7 +63,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-  void pficInit(void);
   void pficEnableVector(uint32_t n, uint32_t prio);
   void pficDisableVector(uint32_t n);
   void pficClearPending(uint32_t n);

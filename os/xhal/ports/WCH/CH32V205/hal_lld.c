@@ -213,8 +213,11 @@ static bool hal_lld_clock_configure(void) {
  */
 void hal_lld_init(void) {
 
-  /* Interrupt controller initialization.*/
-  pficInit();
+  /* The interrupt controller is not initialized here: the start-up code
+     of the port (crt0_qingke.S) leaves every source disabled, not pending
+     and at the lowest priority, with no threshold and no VTF channel in
+     use, whatever ran before it. Measured on the CH32V205 with an image
+     entered a second time without a reset.*/
 
   /* IRQ subsystem initialization.*/
   irqInit();

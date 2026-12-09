@@ -96,24 +96,6 @@ static inline uint32_t pfic_vtf_irq(uint32_t channel) {
 /*===========================================================================*/
 
 /**
- * @brief   PFIC initialization.
- * @details All the interrupt sources are disabled and given the lowest
- *          priority, the VTF channels are switched off. The state is the
- *          same whatever ran before, a boot loader for example.
- */
-void pficInit(void) {
-  uint32_t n;
-
-  for (n = PFIC_FIRST_IRQ; n < (uint32_t)RISCV_NUM_INTERRUPTS; n++) {
-    qingke_irq_disable(n);
-    qingke_irq_set_priority(n, (uint8_t)RISCV_QINGKE_LOWEST_PRIORITY);
-  }
-  for (n = 0U; n < PFIC_VTF_CHANNELS; n++) {
-    qingke_irq_clear_fast_vector(n);
-  }
-}
-
-/**
  * @brief   Sets the priority of an interrupt handler and enables it.
  * @note    The interrupt is served through the kernel interrupt entry, its
  *          handler is a regular one and the priority must be a kernel
