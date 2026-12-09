@@ -186,7 +186,10 @@ static inline void usart_enable_tx_irq(SIODriver *siop) {
 
 static inline void usart_enable_tx_end_irq(SIODriver *siop) {
 
-  if (((siop->enabled & SIO_EV_TX_END) != 0U) &&
+  /* Only a transmission whose end has not been reported yet has an end to
+     be notified: the flag is also set after reset and after the idle frame
+     sent when the transmitter is enabled.*/
+  if (((siop->enabled & SIO_EV_TX_END) != 0U) && !siop->txend_acked &&
       ((siop->delivered & USART_STATR_TC) == 0U)) {
     siop->usart->CTLR1 |= USART_CTLR1_TCIE;
   }
@@ -633,8 +636,12 @@ void sio_lld_update_enable_flags(SIODriver *siop) {
   }
 
   /* A flag whose interrupt has been served, or that has been taken
-     already, stays masked until it is cleared: it is not a new event.*/
+     already, stays masked until it is cleared: it is not a new event. The
+     same for the end of a transmission already reported, or of none.*/
   quiet  = siop->delivered | siop->taken;
+  if (siop->txend_acked) {
+    quiet |= USART_STATR_TC;
+  }
   ctlr1 &= ~(__sio_reloc_field(quiet, USART_STATR_RXNE_Msk, USART_STATR_RXNE_Pos, USART_CTLR1_RXNEIE_Pos) |
              __sio_reloc_field(quiet, USART_STATR_IDLE_Msk, USART_STATR_IDLE_Pos, USART_CTLR1_IDLEIE_Pos) |
              __sio_reloc_field(quiet, USART_STATR_PE_Msk,   USART_STATR_PE_Pos,   USART_CTLR1_PEIE_Pos)   |
@@ -710,7 +717,8 @@ sioevents_t sio_lld_get_and_clear_events(SIODriver *siop, sioevents_t events) {
      data registers and cannot be cleared.*/
   siop->latched &= ~pending;
   if ((pending & SIO_EV_TX_END) != 0U) {
-    siop->txend_acked = true;
+    siop->txend_acked   = true;
+    siop->usart->CTLR1 &= ~USART_CTLR1_TCIE;
   }
   if ((pending & SIO_EV_RX_BREAK) != 0U) {
     siop->usart->STATR = ~USART_STATR_LBD;
@@ -1022,9 +1030,14 @@ void sio_lld_serve_interrupt(SIODriver *siop) {
 #if SIO_USE_SYNCHRONIZATION == TRUE
         /* The idle state ends when an RX data event is detected, see
            above. The idle source stays enabled when the flag is clear:
-           the end of this burst must be notified.*/
+           the end of this burst must be notified.
+           An idle flag notified in this same pass is kept: with the
+           interrupt served late the two flags cannot be ordered, and
+           taking it would leave the waiter just woken with nothing to
+           find. At worst an idle time is reported once too often.*/
         siop->latched &= ~SIO_EV_RX_IDLE;
-        if ((rawstatr & USART_STATR_IDLE) != 0U) {
+        if (((rawstatr & USART_STATR_IDLE) != 0U) &&
+            ((statr & USART_STATR_IDLE) == 0U)) {
           siop->taken |= USART_STATR_IDLE;
           ctlr1 &= ~USART_CTLR1_IDLEIE;
         }
