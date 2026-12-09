@@ -1466,7 +1466,14 @@ void usb_lld_serve_interrupt(hal_usb_driver_c *usbp) {
   /* Bus reset first: the completions pending at this point belong to
      transfers that died with the bus, the reset procedure discards them.
      The other flags of this snapshot are equally stale, anything still
-     pending enters the interrupt again.*/
+     pending enters the interrupt again.
+     The suspend flag is cleared with it. A suspend that follows the reset
+     while both are pending is therefore not notified, as measured on the
+     CH32V205 with the interrupt held off until the host had given the
+     device up: the driver stays not suspended until the next reset. This
+     takes an interrupt held off for longer than the reset signalling. The
+     flag is not left pending because what MIS_ST reads right after a reset
+     that ends a suspend has not been measured.*/
   if ((flags & USBHS_INT_BUS_RST) != 0U) {
     u->INT_FG = (uint8_t)(USBHS_INT_BUS_RST | USBHS_INT_SUSPEND);
     _usb_reset(usbp);
