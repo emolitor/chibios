@@ -22,8 +22,13 @@
  *          standard page erase, as described in the reference manual,
  *          sections 27.4.3 and 27.4.5. The operations run from RAM with
  *          the interrupts disabled, the fast ones of the advanced mode
- *          included: what the core does when it fetches from the flash
- *          while the controller is busy is not documented.
+ *          included. The manuals do not describe what the core does when
+ *          it fetches from the flash while the controller is busy, on a
+ *          CH32V205 the fetch stalls the core until the operation ends.
+ * @note    The interrupts selected by @p CH32_EFL_BUSY_IRQ_MASK0 to
+ *          @p CH32_EFL_BUSY_IRQ_MASK2 are enabled while the controller
+ *          programs a page or erases a sector, the other ones are masked in
+ *          the PFIC until it is done.
  * @note    The memory of a read protected part cannot be programmed or
  *          erased by code in RAM (reference manual section 27.2.2), the
  *          driver does not start on such a part.
@@ -105,6 +110,15 @@ _Static_assert(((((uint64_t)CH32_HCLK *
 #define CH32_EFL_RAMFUNC                                                    \
   __attribute__((section(".ramtext"), noipa))
 
+#if (CH32_EFL_BUSY_WINDOW == TRUE) || defined(__DOXYGEN__)
+/* Interrupt sources left enabled while the controller is busy, the core
+   exceptions, numbers 0 to 11, are never masked.*/
+#define CH32_EFL_BUSY_KEEP0                                                 \
+  ((uint32_t)(CH32_EFL_BUSY_IRQ_MASK0) | 0x00000FFFU)
+#define CH32_EFL_BUSY_KEEP1     ((uint32_t)(CH32_EFL_BUSY_IRQ_MASK1))
+#define CH32_EFL_BUSY_KEEP2     ((uint32_t)(CH32_EFL_BUSY_IRQ_MASK2))
+#endif
+
 /*===========================================================================*/
 /* Driver exported variables.                                                */
 /*===========================================================================*/
@@ -183,11 +197,94 @@ uint32_t ch32_efl_end_status(FLASH_TypeDef *flash) {
                                                  CH32_EFL_RES_OK;
 }
 
+#if (CH32_EFL_BUSY_WINDOW == TRUE) || defined(__DOXYGEN__)
+/**
+ * @brief   Interrupt sources masked for an operation.
+ */
+typedef struct {
+  uint32_t                  irer[3];
+} ch32_efl_masked_t;
+
+/**
+ * @brief   Masks the sources that cannot run while the controller is busy.
+ * @details Every enabled source outside of @p CH32_EFL_BUSY_IRQ_MASK0 to
+ *          @p CH32_EFL_BUSY_IRQ_MASK2 is disabled in the PFIC, the
+ *          reference manual asks for a @p fence.i after masking interrupts
+ *          through the PFIC. A source that becomes pending while masked
+ *          stays pending.
+ * @note    Inlined in the RAM sequences, called with the interrupts
+ *          disabled.
+ *
+ * @param[out] mp       sources masked here, to be enabled again by
+ *                      @p ch32_efl_busy_unmask()
+ */
+static inline __attribute__((always_inline))
+void ch32_efl_busy_mask(ch32_efl_masked_t *mp) {
+
+  mp->irer[0] = QINGKE_PFIC(QINGKE_PFIC_ISR + 0U) & ~CH32_EFL_BUSY_KEEP0;
+  mp->irer[1] = QINGKE_PFIC(QINGKE_PFIC_ISR + 4U) & ~CH32_EFL_BUSY_KEEP1;
+  mp->irer[2] = QINGKE_PFIC(QINGKE_PFIC_ISR + 8U) & ~CH32_EFL_BUSY_KEEP2;
+  QINGKE_PFIC(QINGKE_PFIC_IRER + 0U) = mp->irer[0];
+  QINGKE_PFIC(QINGKE_PFIC_IRER + 4U) = mp->irer[1];
+  QINGKE_PFIC(QINGKE_PFIC_IRER + 8U) = mp->irer[2];
+  __asm__ volatile ("fence.i" : : : "memory");
+}
+
+/**
+ * @brief   Enables again the sources masked for an operation.
+ * @note    Inlined in the RAM sequences, called with the interrupts
+ *          disabled.
+ *
+ * @param[in] mp        sources masked by @p ch32_efl_busy_mask()
+ */
+static inline __attribute__((always_inline))
+void ch32_efl_busy_unmask(const ch32_efl_masked_t *mp) {
+
+  QINGKE_PFIC(QINGKE_PFIC_IENR + 0U) = mp->irer[0];
+  QINGKE_PFIC(QINGKE_PFIC_IENR + 4U) = mp->irer[1];
+  QINGKE_PFIC(QINGKE_PFIC_IENR + 8U) = mp->irer[2];
+}
+
+/**
+ * @brief   Waits for the end of an operation with the interrupts enabled.
+ * @details The interrupts are enabled for the wait if they were enabled
+ *          when the RAM sequence was entered, then disabled again. Only
+ *          the sources left unmasked by @p ch32_efl_busy_mask() can be
+ *          taken.
+ * @note    Inlined in the RAM sequences, called with the interrupts
+ *          disabled.
+ *
+ * @param[in] flash     pointer to the flash controller
+ * @param[in] start     counter value at the start of the operation
+ * @param[in] limit     time limit in counter counts
+ * @param[in] mstatus   value of @p mstatus on entry of the RAM sequence
+ * @return              @p CH32_EFL_RES_TIMEOUT if the controller was busy
+ *                      longer than the time limit.
+ */
+static inline __attribute__((always_inline))
+uint32_t ch32_efl_busy_wait(FLASH_TypeDef *flash, uint32_t start,
+                            uint32_t limit, uint32_t mstatus) {
+  uint32_t res;
+
+  if ((mstatus & 8U) != 0U) {
+    __asm__ volatile ("csrsi mstatus, 8" : : : "memory");
+  }
+  res = ch32_efl_wait_idle(flash, start, limit);
+  /* The QingKe manual asks for a fence.i after masking through a CSR: no
+     interrupt is taken once the masked sources are enabled again.*/
+  __asm__ volatile ("csrci mstatus, 8\n\tfence.i" : : : "memory");
+
+  return res;
+}
+#endif /* CH32_EFL_BUSY_WINDOW == TRUE */
+
 /**
  * @brief   Programs a page through the fast programming buffer.
  * @details Reference manual section 27.4.5, steps 3 to 15. Runs from RAM
  *          with the interrupts disabled, the previous state of the global
- *          interrupt enable is restored on return.
+ *          interrupt enable is restored on return. When some interrupts are
+ *          served while the controller is busy they are enabled during the
+ *          page program, after the buffer is loaded.
  *
  * @param[in] flash     pointer to the flash controller
  * @param[in] dst       page address in the main memory
@@ -203,8 +300,16 @@ static uint32_t ch32_efl_ram_program_page(FLASH_TypeDef *flash,
                                           uint32_t limit) {
   uint32_t mstatus, start, res;
   unsigned i;
+#if CH32_EFL_BUSY_WINDOW == TRUE
+  ch32_efl_masked_t masked;
+#endif
 
   __asm__ volatile ("csrrci %0, mstatus, 8" : "=r" (mstatus) : : "memory");
+#if CH32_EFL_BUSY_WINDOW == TRUE
+  /* The callers do not hold the kernel lock in this mode, this CSR write is
+     the only masking: synchronized as the QingKe manual asks.*/
+  __asm__ volatile ("fence.i" : : : "memory");
+#endif
   start = (uint32_t)HAL_LLD_GET_CNT_VALUE();
 
   /* No operation in progress, then the fast programming mode.*/
@@ -226,8 +331,15 @@ static uint32_t ch32_efl_ram_program_page(FLASH_TypeDef *flash,
 
   /* Programming the page.*/
   flash->ADDR = (uint32_t)dst;
+#if CH32_EFL_BUSY_WINDOW == TRUE
+  ch32_efl_busy_mask(&masked);
+  flash->CTLR |= FLASH_CTLR_STRT;
+  res |= ch32_efl_busy_wait(flash, start, limit, mstatus);
+  ch32_efl_busy_unmask(&masked);
+#else
   flash->CTLR |= FLASH_CTLR_STRT;
   res |= ch32_efl_wait_idle(flash, start, limit);
+#endif
   res |= ch32_efl_end_status(flash);
   flash->CTLR &= ~FLASH_CTLR_FTPG;
 
@@ -242,8 +354,10 @@ static uint32_t ch32_efl_ram_program_page(FLASH_TypeDef *flash,
  * @brief   Erases a sector with the standard page erase.
  * @details Reference manual section 27.4.3, steps 2 to 5 and 7. Runs from
  *          RAM with the interrupts disabled, the previous state of the
- *          global interrupt enable is restored on return. The verification
- *          of step 6 is done by the caller, after the erase mode is left.
+ *          global interrupt enable is restored on return. When some
+ *          interrupts are served while the controller is busy they are
+ *          enabled during the erase. The verification of step 6 is done by
+ *          the caller, after the erase mode is left.
  *
  * @param[in] flash     pointer to the flash controller
  * @param[in] address   sector address in the main memory
@@ -256,16 +370,31 @@ static uint32_t ch32_efl_ram_erase_sector(FLASH_TypeDef *flash,
                                           uint32_t address,
                                           uint32_t limit) {
   uint32_t mstatus, start, res;
+#if CH32_EFL_BUSY_WINDOW == TRUE
+  ch32_efl_masked_t masked;
+#endif
 
   __asm__ volatile ("csrrci %0, mstatus, 8" : "=r" (mstatus) : : "memory");
+#if CH32_EFL_BUSY_WINDOW == TRUE
+  /* The callers do not hold the kernel lock in this mode, this CSR write is
+     the only masking: synchronized as the QingKe manual asks.*/
+  __asm__ volatile ("fence.i" : : : "memory");
+#endif
   start = (uint32_t)HAL_LLD_GET_CNT_VALUE();
 
   res = ch32_efl_wait_idle(flash, start, limit);
   flash->STATR = CH32_EFL_STATR_CLEAR;
   flash->CTLR |= FLASH_CTLR_PER;
   flash->ADDR = address;
+#if CH32_EFL_BUSY_WINDOW == TRUE
+  ch32_efl_busy_mask(&masked);
+  flash->CTLR |= FLASH_CTLR_STRT;
+  res |= ch32_efl_busy_wait(flash, start, limit, mstatus);
+  ch32_efl_busy_unmask(&masked);
+#else
   flash->CTLR |= FLASH_CTLR_STRT;
   res |= ch32_efl_wait_idle(flash, start, limit);
+#endif
   res |= ch32_efl_end_status(flash);
   flash->CTLR &= ~FLASH_CTLR_PER;
 
@@ -485,7 +614,11 @@ flash_error_t efl_lld_read(hal_efl_driver_c *self, flash_offset_t offset,
  *          buffer reset and the 64 word loads, then the page program, up to
  *          2.5ms (datasheet maximum, 2.0ms typical). 2.15ms per page in all
  *          on a CH32V205 at 144MHz. The time limit marks an operation that
- *          lasts longer, the interrupts stay disabled until it ends.
+ *          lasts longer, the interrupts stay disabled until it ends. The
+ *          interrupts selected by @p CH32_EFL_BUSY_IRQ_MASK0 to
+ *          @p CH32_EFL_BUSY_IRQ_MASK2 are enabled during the page program,
+ *          the function is then called from a thread with the kernel
+ *          unlocked.
  * @note    A page image of 256 bytes is built on the caller's stack.
  *
  * @param[in,out] self          Pointer to an EFL driver instance.
@@ -513,6 +646,11 @@ flash_error_t efl_lld_program(hal_efl_driver_c *self, flash_offset_t offset,
   chDbgCheck((offset <= self->descriptor.size) &&
              (n <= self->descriptor.size - offset));
   chDbgAssert(self->state == FLASH_PGM, "invalid state");
+#if CH32_EFL_BUSY_WINDOW == TRUE
+  chDbgAssert(!port_is_isr_context() &&
+              !port_is_locked(port_get_lock_status()),
+              "not in unlocked thread context");
+#endif
 
 #if (CH32_EFL_REWRITABLE) == FALSE
   /* All the pages of the request are checked before any is programmed.*/
@@ -548,13 +686,22 @@ flash_error_t efl_lld_program(hal_efl_driver_c *self, flash_offset_t offset,
 
     /* An image of erased bytes only would not change the page.*/
     if (!ch32_efl_is_blank((const uint8_t *)page, CH32_FLASH_PAGE_SIZE)) {
+#if CH32_EFL_BUSY_WINDOW == FALSE
       syssts_t sts;
+#endif
       uint32_t res;
 
+#if CH32_EFL_BUSY_WINDOW == TRUE
+      /* The kernel is not locked, the RAM sequence disables the interrupts
+         itself and enables some of them for the page program.*/
+      res = ch32_efl_ram_program_page(self->flash, (volatile uint32_t *)dst,
+                                      page, CH32_EFL_PROGRAM_LIMIT);
+#else
       sts = chSysGetStatusAndLockX();
       res = ch32_efl_ram_program_page(self->flash, (volatile uint32_t *)dst,
                                       page, CH32_EFL_PROGRAM_LIMIT);
       chSysRestoreStatusX(sts);
+#endif
 
       err = ch32_efl_result(res);
       if (err != FLASH_NO_ERROR) {
@@ -603,7 +750,10 @@ flash_error_t efl_lld_start_erase_all(hal_efl_driver_c *self) {
  *          disabled for the sector erase, up to 7.5ms (datasheet maximum,
  *          6.3ms typical), 6.6ms on a CH32V205 at 144MHz. The time limit
  *          marks an operation that lasts longer, the interrupts stay
- *          disabled until it ends.
+ *          disabled until it ends. The interrupts selected by
+ *          @p CH32_EFL_BUSY_IRQ_MASK0 to @p CH32_EFL_BUSY_IRQ_MASK2 are
+ *          enabled during the erase, the function is then called from a
+ *          thread with the kernel unlocked.
  *          The base class keeps the driver in the erase state until the
  *          following @p flashQueryErase().
  *
@@ -620,20 +770,34 @@ flash_error_t efl_lld_start_erase_all(hal_efl_driver_c *self) {
 flash_error_t efl_lld_start_erase_sector(hal_efl_driver_c *self,
                                          flash_sector_t sector) {
   uint8_t *address;
+#if CH32_EFL_BUSY_WINDOW == FALSE
   syssts_t sts;
+#endif
   uint32_t res;
 
   chDbgCheck(self != NULL);
   chDbgCheck(sector < self->descriptor.sectors_count);
   chDbgAssert(self->state == FLASH_ERASE, "invalid state");
+#if CH32_EFL_BUSY_WINDOW == TRUE
+  chDbgAssert(!port_is_isr_context() &&
+              !port_is_locked(port_get_lock_status()),
+              "not in unlocked thread context");
+#endif
 
   address = self->descriptor.address +
             ((flash_offset_t)sector * CH32_FLASH_SECTOR_SIZE);
 
+#if CH32_EFL_BUSY_WINDOW == TRUE
+  /* The kernel is not locked, the RAM sequence disables the interrupts
+     itself and enables some of them for the erase.*/
+  res = ch32_efl_ram_erase_sector(self->flash, (uint32_t)address,
+                                  CH32_EFL_ERASE_LIMIT);
+#else
   sts = chSysGetStatusAndLockX();
   res = ch32_efl_ram_erase_sector(self->flash, (uint32_t)address,
                                   CH32_EFL_ERASE_LIMIT);
   chSysRestoreStatusX(sts);
+#endif
 
   if (res != CH32_EFL_RES_OK) {
     return ch32_efl_result(res);

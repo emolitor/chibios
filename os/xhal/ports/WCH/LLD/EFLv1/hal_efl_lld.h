@@ -69,6 +69,54 @@
 #if !defined(CH32_EFL_ERASE_TIMEOUT_US) || defined(__DOXYGEN__)
 #define CH32_EFL_ERASE_TIMEOUT_US           75000U
 #endif
+
+/**
+ * @brief   Interrupts 0 to 31 served while the controller is busy.
+ * @details Bit @p n set lets interrupt @p n run while a page program or a
+ *          sector erase is in progress, all the other sources are masked in
+ *          the PFIC until the operation ends. With the three masks at zero,
+ *          the default, the interrupts are disabled for the whole operation.
+ * @note    The core stalls on any fetch from the flash while the controller
+ *          is busy: an interrupt only runs during an operation if the vector
+ *          table, the port's interrupt entry and tables, the scheduler code
+ *          it calls and the handler are all in RAM. Otherwise the interrupt
+ *          waits for the end of the operation, which is correct but gains
+ *          nothing. Placing that code in RAM is up to the application.
+ * @note    With any mask bit set the program and erase operations must be
+ *          called from a thread with the kernel unlocked, and an operation
+ *          is no longer atomic against other threads: a thread woken during
+ *          the operation can run once the controller is idle, before the
+ *          driver has finished. One owner must hold the driver for the whole
+ *          of each operation, from its start through the queries until it
+ *          ends, and for start and stop; MFS does so only with its mutual
+ *          exclusion option enabled.
+ * @note    A handler that runs while the controller is busy must not change
+ *          the PFIC enables, priorities or routing (fast interrupt slots, the
+ *          priority threshold): the driver restores at the end of the
+ *          operation exactly the enables it masked at its start.
+ * @note    Bits 0 to 11, the core exceptions, are ignored.
+ */
+#if !defined(CH32_EFL_BUSY_IRQ_MASK0) || defined(__DOXYGEN__)
+#define CH32_EFL_BUSY_IRQ_MASK0             0U
+#endif
+
+/**
+ * @brief   Interrupts 32 to 63 served while the controller is busy.
+ * @details Bit @p n set lets interrupt <tt>32 + n</tt> run while the
+ *          controller is busy, see @p CH32_EFL_BUSY_IRQ_MASK0.
+ */
+#if !defined(CH32_EFL_BUSY_IRQ_MASK1) || defined(__DOXYGEN__)
+#define CH32_EFL_BUSY_IRQ_MASK1             0U
+#endif
+
+/**
+ * @brief   Interrupts 64 to 95 served while the controller is busy.
+ * @details Bit @p n set lets interrupt <tt>64 + n</tt> run while the
+ *          controller is busy, see @p CH32_EFL_BUSY_IRQ_MASK0.
+ */
+#if !defined(CH32_EFL_BUSY_IRQ_MASK2) || defined(__DOXYGEN__)
+#define CH32_EFL_BUSY_IRQ_MASK2             0U
+#endif
 /** @} */
 
 /*===========================================================================*/
@@ -104,6 +152,21 @@
 #if ((((CH32_HCLK) * (CH32_EFL_PROGRAM_TIMEOUT_US)) + 999999U) /           \
      1000000U) > 0x7FFFFFFFU
 #error "CH32_EFL_PROGRAM_TIMEOUT_US too large for HCLK"
+#endif
+
+/**
+ * @brief   Some interrupts are served while the controller is busy.
+ */
+#if (((CH32_EFL_BUSY_IRQ_MASK0) & 0xFFFFF000U) != 0U) ||                   \
+    ((CH32_EFL_BUSY_IRQ_MASK1) != 0U) ||                                    \
+    ((CH32_EFL_BUSY_IRQ_MASK2) != 0U) || defined(__DOXYGEN__)
+#define CH32_EFL_BUSY_WINDOW                TRUE
+#else
+#define CH32_EFL_BUSY_WINDOW                FALSE
+#endif
+
+#if (CH32_EFL_BUSY_WINDOW == TRUE) && (RISCV_NUM_INTERRUPTS > 96)
+#error "CH32_EFL_BUSY_IRQ_MASKx cover 96 interrupts only"
 #endif
 
 /*===========================================================================*/
