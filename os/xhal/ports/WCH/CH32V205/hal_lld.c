@@ -96,8 +96,9 @@ static bool usbhs_pll_foreign;
  * @return              The operation result.
  * @retval false        if the clock tree has been configured.
  * @retval true         if an oscillator, the PLL or the clock switch did
- *                      not respond in time, the system is left running
- *                      from the HSI.
+ *                      not respond in time, the clock tree is left as it
+ *                      is at that point and the caller halts the system,
+ *                      as the STM32 platforms do.
  */
 static bool hal_lld_clock_configure(void) {
   uint32_t cfgr0;
@@ -189,8 +190,6 @@ static bool hal_lld_clock_configure(void) {
   if (halRegWaitMatch32X(&RCC->CFGR0, RCC_CFGR0_SWS_Msk,
                          CH32_SW << RCC_CFGR0_SWS_Pos,
                          CH32_SETUP_TIME(CH32_SYSCLK_SWITCH_TIME), NULL)) {
-    /* Back to the HSI, which never stopped.*/
-    RCC->CFGR0 = cfgr0;
     return true;
   }
 #endif
