@@ -54,6 +54,43 @@
 /* Driver local functions.                                                   */
 /*===========================================================================*/
 
+#if (RISCV_QINGKE_SIMPLIFIED_PRIORITY == FALSE) || defined(__DOXYGEN__)
+/**
+ * @brief   Checks whether an interrupt is enabled in the PFIC.
+ *
+ * @param[in] n         the interrupt number
+ * @return              The enable state.
+ */
+static inline bool pfic_is_enabled(uint32_t n) {
+
+  return (bool)((QINGKE_PFIC(QINGKE_PFIC_ISR + ((n >> 5) * 4U)) &
+                 (1U << (n & 31U))) != 0U);
+}
+
+/**
+ * @brief   Checks whether a VTF channel is switched on.
+ *
+ * @param[in] channel   the VTF channel, 0..3
+ * @return              The channel state.
+ */
+static inline bool pfic_vtf_is_on(uint32_t channel) {
+
+  return (bool)((QINGKE_PFIC(QINGKE_PFIC_VTFADDRR + (channel * 4U)) &
+                 1U) != 0U);
+}
+
+/**
+ * @brief   Returns the interrupt number a VTF channel is routing.
+ *
+ * @param[in] channel   the VTF channel, 0..3
+ * @return              The interrupt number.
+ */
+static inline uint32_t pfic_vtf_irq(uint32_t channel) {
+
+  return (QINGKE_PFIC(QINGKE_PFIC_VTFIDR) >> (channel * 8U)) & 0xFFU;
+}
+#endif /* RISCV_QINGKE_SIMPLIFIED_PRIORITY == FALSE */
+
 /*===========================================================================*/
 /* Driver exported functions.                                                */
 /*===========================================================================*/
@@ -156,6 +193,8 @@ void pficEnableFastVector(uint32_t channel, uint32_t n, uint32_t prio,
              PORT_IRQ_IS_VALID_PRIORITY(prio) &&
              !PORT_IRQ_IS_VALID_KERNEL_PRIORITY(prio) &&
              (handler != NULL));
+  chDbgAssert(!pfic_vtf_is_on(channel), "channel in use");
+  chDbgAssert(!pfic_is_enabled(n), "interrupt enabled");
 
   qingke_irq_disable(n);
   qingke_irq_set_priority(n, (uint8_t)PFIC_PRIORITY_MASK(prio));
@@ -166,6 +205,7 @@ void pficEnableFastVector(uint32_t channel, uint32_t n, uint32_t prio,
 
 /**
  * @brief   Disables a fast interrupt handler and frees its VTF channel.
+ * @pre     The channel must be the one routing the interrupt.
  *
  * @param[in] channel   the VTF channel, 0..3
  * @param[in] n         the interrupt number
@@ -174,6 +214,8 @@ void pficDisableFastVector(uint32_t channel, uint32_t n) {
 
   chDbgCheck((channel < PFIC_VTF_CHANNELS) &&
              (n >= PFIC_FIRST_IRQ) && (n < (uint32_t)RISCV_NUM_INTERRUPTS));
+  chDbgAssert(pfic_vtf_is_on(channel) && (pfic_vtf_irq(channel) == n),
+              "channel not routing this interrupt");
 
   qingke_irq_disable(n);
   qingke_irq_force_clear(n);
