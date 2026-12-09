@@ -21,6 +21,13 @@
  * proves the masking in the advanced mode only. The gap measured over a
  * multi-page program call shows in both modes that the interrupt is served
  * between two pages.
+ *
+ * Built with CH32_EFL_BUSY_IRQ_MASK1 naming the timer interrupt, the driver
+ * leaves it enabled while the controller is busy. In the advanced mode its
+ * handler, in RAM, must then see the controller busy and never wait longer
+ * than the short phases that the driver runs with the interrupts disabled.
+ * In the compact mode it still waits for the end of each operation, its
+ * entry fetches from the flash: every other check is the normal one.
  */
 
 #include <string.h>
@@ -42,6 +49,21 @@
 #if (EFL_TEST_UNMASKED == TRUE) && !ADVANCED_MODE
 #error "the negative control needs the advanced interrupt mode"
 #endif
+
+/* The driver serves the timer interrupt while the controller is busy.*/
+#define BUSY_WINDOW                                                         \
+  (((CH32_EFL_BUSY_IRQ_MASK1) & (1U << (TIM2_IRQn - 32U))) != 0U)
+
+#if (CH32_EFL_BUSY_WINDOW == TRUE) && !BUSY_WINDOW
+#error "the busy window must be the timer interrupt"
+#endif
+
+#if BUSY_WINDOW && (EFL_TEST_UNMASKED == TRUE)
+#error "the negative control needs the interrupts masked by the driver"
+#endif
+
+/* The timer handler runs while the controller is busy.*/
+#define BUSY_SERVED             (BUSY_WINDOW && ADVANCED_MODE)
 
 #define EFL_LOG_MAGIC           0x5445464CU
 #define TEST_FIRST_SECTOR       120U
@@ -70,6 +92,11 @@
 /* Longest masked window allowed during a multi-page program call: the
    datasheet maximum of one page program, 2.5ms.*/
 #define PAGE_CAP                (2500U * COUNTS_US)
+
+/* Longest gap between two timer interrupts when the driver serves them
+   while the controller is busy: the buffer load of a page program and the
+   other short phases run with the interrupts disabled.*/
+#define BUSY_GAP_CAP            (300U * COUNTS_US)
 
 /* Longest wait for timer interrupt entries.*/
 #define ENTRIES_TIMEOUT         (10000U * COUNTS_US)
@@ -131,7 +158,8 @@ struct efl_log {
   uint32_t      fail_count;
   uint32_t      checks;
   uint32_t      mode;               /* Bit 0 advanced, 1 rewritable,
-                                       2 unmasked negative control.*/
+                                       2 unmasked negative control,
+                                       3 served while busy.*/
   uint32_t      hclk;
   uint32_t      last_error;         /* Last unexpected driver error.*/
   uint32_t      prog_count;         /* One page programs, SysTick counts.*/
@@ -985,7 +1013,10 @@ static void park(void) {
 /*===========================================================================*/
 
 int main(void) {
-  uint32_t expected, op;
+  uint32_t expected;
+#if !BUSY_SERVED
+  uint32_t op;
+#endif
 
   halInit();
   chSysInit();
@@ -995,7 +1026,8 @@ int main(void) {
   efl_log.hclk  = CH32_HCLK;
   efl_log.mode  = (ADVANCED_MODE ? 1U : 0U) |
                   ((CH32_EFL_REWRITABLE) == TRUE ? 2U : 0U) |
-                  (EFL_TEST_UNMASKED == TRUE ? 4U : 0U);
+                  (EFL_TEST_UNMASKED == TRUE ? 4U : 0U) |
+                  (BUSY_WINDOW ? 8U : 0U);
 
   /* The image must end below the sectors that the test erases.*/
   efl_log.image_end = (uint32_t)(uintptr_t)__textdata_base__ +
@@ -1040,12 +1072,19 @@ int main(void) {
   /* Judged once the timer is stopped. No interrupt waited longer than the
      longest single page program or sector erase, nor longer than a sector
      erase may take; during the multi-page program calls, no longer than
-     one page program, measured and at most.*/
+     one page program, measured and at most. When the driver serves it while
+     the controller is busy, the interrupt saw it busy and never waited
+     longer than the short phases with the interrupts disabled.*/
+  CHECK(efl_log.isr_count > 1000U, FAIL_STORM);
+#if BUSY_SERVED
+  CHECK(efl_log.isr_bsy > 0U, FAIL_MASK);
+  CHECK(efl_log.isr_max_gap <= BUSY_GAP_CAP, FAIL_LATENCY);
+#else
   op = efl_log.prog_max > efl_log.erase_max ? efl_log.prog_max :
                                               efl_log.erase_max;
-  CHECK(efl_log.isr_count > 1000U, FAIL_STORM);
   CHECK(efl_log.isr_bsy == 0U, FAIL_MASK);
   CHECK(efl_log.isr_max_gap <= op + LATENCY_SLACK, FAIL_LATENCY);
+#endif
   CHECK(efl_log.isr_max_gap <= LATENCY_CAP + LATENCY_SLACK, FAIL_LATENCY);
   CHECK(efl_log.multi_gap > 0U, FAIL_STORM);
   CHECK(efl_log.gap_windows == 1U + CYCLE_SECTORS + CYCLES, FAIL_STORM);

@@ -86,6 +86,15 @@
 #endif
 #define CH32_EFL_PROGRAM_TIMEOUT_US         25000U
 #define CH32_EFL_ERASE_TIMEOUT_US           75000U
+#if !defined(CH32_EFL_BUSY_IRQ_MASK0)
+#define CH32_EFL_BUSY_IRQ_MASK0             0U
+#endif
+#if !defined(CH32_EFL_BUSY_IRQ_MASK1)
+#define CH32_EFL_BUSY_IRQ_MASK1             0U
+#endif
+#if !defined(CH32_EFL_BUSY_IRQ_MASK2)
+#define CH32_EFL_BUSY_IRQ_MASK2             0U
+#endif
 
 /*
  * USB driver system settings.
