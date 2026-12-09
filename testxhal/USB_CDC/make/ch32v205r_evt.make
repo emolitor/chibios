@@ -88,8 +88,9 @@ PROJECT = ch
 OOPSELECT := base chprintf
 
 # Target settings.
-# The QingKe V3B is RV32IMC, there are no atomic instructions.
-MCU  = rv32imc
+# The QingKe V3B is RV32IMC with the Zba, Zbb, Zbc and Zbs bit manipulation
+# extensions, there are no atomic instructions.
+MCU  = rv32imc_zba_zbb_zbc_zbs
 
 # Imported source files and paths.
 CHIBIOS  := ../..
