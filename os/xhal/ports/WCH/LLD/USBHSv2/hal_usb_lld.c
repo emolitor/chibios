@@ -1467,15 +1467,16 @@ void usb_lld_serve_interrupt(hal_usb_driver_c *usbp) {
      transfers that died with the bus, the reset procedure discards them.
      The other flags of this snapshot are equally stale, anything still
      pending enters the interrupt again.
-     The suspend flag is cleared with it. A suspend that follows the reset
-     while both are pending is therefore not notified, as measured on the
-     CH32V205 with the interrupt held off until the host had given the
-     device up: the driver stays not suspended until the next reset. This
-     takes an interrupt held off for longer than the reset signalling. The
-     flag is not left pending because what MIS_ST reads right after a reset
-     that ends a suspend has not been measured.*/
+     The suspend flag is one of those and is not cleared here: the bus can
+     have been suspended after the reset, with the interrupt held off for
+     longer than the reset signalling, and the flag is all that tells. It
+     is served with the state read from MIS_ST. Measured on the CH32V205 at
+     both speeds: the suspend bit reads clear from the read that first
+     shows the reset flag, so the flag of the suspend that the reset ended
+     finds the bus not suspended, as the reset procedure left the driver,
+     and nothing is notified.*/
   if ((flags & USBHS_INT_BUS_RST) != 0U) {
-    u->INT_FG = (uint8_t)(USBHS_INT_BUS_RST | USBHS_INT_SUSPEND);
+    u->INT_FG = (uint8_t)USBHS_INT_BUS_RST;
     _usb_reset(usbp);
     return;
   }
@@ -1521,7 +1522,8 @@ void usb_lld_serve_interrupt(hal_usb_driver_c *usbp) {
      already updated. Leaving it raises the flag while MIS_ST still reads
      suspended, the bit clears within 10 microseconds, and on a resume the
      flag is then raised a second time. A bus reset that ends a suspend
-     raises it once only, the reset handling clears the state.*/
+     clears the bit together with raising its own flag, the reset procedure
+     clears the state of the driver.*/
   if ((flags & USBHS_INT_SUSPEND) != 0U) {
     u->INT_FG = (uint8_t)USBHS_INT_SUSPEND;
     suspended = (bool)((u->MIS_ST & USBHS_MIS_ST_SUSPEND) != 0U);
