@@ -120,6 +120,12 @@
                                            wIndex 1: the suspend flag is
                                            cleared before the interrupt is
                                            enabled.                         */
+#define VREQ_RESET_TRACE        0x12U   /* Attach with the interrupt masked
+                                           and record the controller state
+                                           around the bus reset, time
+                                           recorded after it, ms, in
+                                           wValue.                          */
+#define VREQ_GET_PROBE3         0x13U   /* IN, the probe3 structure.        */
 
 /* Largest data stage of the requests that carry data.*/
 #define VREQ_DATA_SIZE          256U
@@ -382,6 +388,48 @@ struct probe2 {
 };
 
 static struct probe2 probe2;
+
+#define PROBE3_MAGIC            0x34505557U     /* "WUP4" */
+#define PROBE3_FIRST            8U
+#define PROBE3_CHANGES          40U
+
+/* The link state bits of MIS_ST and the bus flags of INT_FG that
+   VREQ_RESET_TRACE follows: SIE_FREE and the transfer and SOF flags change
+   with every packet.*/
+#define TRACE_MIS_MASK          (USBHS_MIS_ST_READY | USBHS_MIS_ST_SUSPEND | \
+                                 USBHS_MIS_ST_SLEEP | USBHS_MIS_ST_SUSP_REQ | \
+                                 USBHS_MIS_ST_HS_MOD)
+#define TRACE_FG_MASK           (USBHS_INT_BUS_RST | USBHS_INT_SUSPEND |    \
+                                 USBHS_INT_LINK_RDY)
+
+/* The controller at one moment of VREQ_RESET_TRACE.*/
+struct probe3_sample {
+  uint32_t                  cycles;             /* HCLK cycles.             */
+  uint8_t                   mis_st;
+  uint8_t                   int_fg;
+  uint16_t                  pad;
+};
+
+/* Returned by VREQ_GET_PROBE3, keep the layout.*/
+struct probe3 {
+  uint32_t                  magic;
+  uint32_t                  runs;               /* Times executed.          */
+  uint32_t                  hclk;               /* Cycles per second.       */
+  uint32_t                  detached;           /* MIS_ST and INT_FG before
+                                                   the attach, lowest byte
+                                                   first.                   */
+  uint32_t                  changes;            /* Also those not recorded. */
+  uint32_t                  reset_cycles;       /* Attach to the reset
+                                                   flag, PROBE_NEVER if
+                                                   none.                    */
+  /* Consecutive samples from the one that saw the reset flag, cycles since
+     that one.*/
+  struct probe3_sample      first[PROBE3_FIRST];
+  /* Changes of the masked MIS_ST and INT_FG, cycles since the attach.*/
+  struct probe3_sample      log[PROBE3_CHANGES];
+};
+
+static struct probe3 probe3;
 
 #define FAILURE_MAGIC           0x4C494146U     /* "FAIL" */
 
@@ -1050,6 +1098,16 @@ static msg_t test_setup(void *ip, bool *handledp) {
     return usbEp0Reply(usbp, (const uint8_t *)&reply, sizeof reply);
   }
 
+  if ((req[0] == 0xC0U) && (req[1] == VREQ_GET_PROBE3)) {
+    static struct probe3 reply3;
+
+    chSysLock();
+    reply3 = probe3;
+    chSysUnlock();
+
+    return usbEp0Reply(usbp, (const uint8_t *)&reply3, sizeof reply3);
+  }
+
   if ((req[0] == 0xC0U) && (req[1] == VREQ_GET_PROBE2)) {
     static struct probe2 reply2;
 
@@ -1142,6 +1200,7 @@ static msg_t test_setup(void *ip, bool *handledp) {
     case VREQ_DETACH_LATCHED:
     case VREQ_MASK_BULK_IN:
     case VREQ_RESET_SUSPEND:
+    case VREQ_RESET_TRACE:
       /* One command at a time, the host is told.*/
       if (command_pending) {
         break;
@@ -1742,6 +1801,77 @@ static void probe_reset_suspend(unsigned time, bool clear) {
 }
 
 /*
+ * The link state and the bus flags around a bus reset that ends a suspend,
+ * which every attach is: the bus is idle until the host resets it. The
+ * device detaches, masks the interrupt of its controller and attaches, then
+ * polls MIS_ST and INT_FG without a pause: the samples that follow the one
+ * that sees the reset flag are kept one by one, the changes are logged from
+ * the attach until the time asked for has passed since the reset. The time
+ * is counted in cycles of the system tick counter, which runs free on HCLK.
+ * The interrupt is enabled then: the driver serves a reset that is that
+ * old and the host, whose first request was lost with it, starts again.
+ */
+static void probe_reset_trace(unsigned time) {
+  wch_usbhs_t *u = USBD1.usbhs;
+  uint32_t start, now, reset, limit, changes, first;
+  uint8_t st, fg, last_st, last_fg;
+  bool seen;
+
+  changes = 0U;
+  first   = 0U;
+  reset   = 0U;
+  seen    = false;
+  limit   = (CH32_HCLK / 1000U) * (uint32_t)time;
+  memset(probe3.first, 0, sizeof probe3.first);
+  memset(probe3.log, 0, sizeof probe3.log);
+
+  usbDisconnectBus(&USBD1);
+  chThdSleepMilliseconds(RESET_SUSPEND_DETACH_MS);
+  qingke_irq_disable(CH32_USBHS_NUMBER);
+  probe3.detached = (uint32_t)u->MIS_ST | ((uint32_t)u->INT_FG << 8);
+  last_st = 0xFFU;
+  last_fg = 0xFFU;
+  counters.reconnects++;
+  usbConnectBus(&USBD1);
+  start = QINGKE_STK(QINGKE_STK_CNT);
+  while (true) {
+    st  = u->MIS_ST;
+    fg  = u->INT_FG;
+    now = QINGKE_STK(QINGKE_STK_CNT) - start;
+    if (!seen && ((fg & USBHS_INT_BUS_RST) != 0U)) {
+      seen  = true;
+      reset = now;
+    }
+    if (seen && (first < PROBE3_FIRST)) {
+      probe3.first[first].cycles = now - reset;
+      probe3.first[first].mis_st = st;
+      probe3.first[first].int_fg = fg;
+      first++;
+    }
+    if (((st & TRACE_MIS_MASK) != last_st) ||
+        ((fg & TRACE_FG_MASK) != last_fg)) {
+      last_st = st & TRACE_MIS_MASK;
+      last_fg = fg & TRACE_FG_MASK;
+      if (changes < PROBE3_CHANGES) {
+        probe3.log[changes].cycles = now;
+        probe3.log[changes].mis_st = st;
+        probe3.log[changes].int_fg = fg;
+      }
+      changes++;
+    }
+    /* No reset within two seconds: no host.*/
+    if (seen ? ((now - reset) >= limit) : (now >= (CH32_HCLK * 2U))) {
+      break;
+    }
+  }
+  probe3.runs++;
+  probe3.hclk         = CH32_HCLK;
+  probe3.changes      = changes;
+  probe3.reset_cycles = seen ? reset : PROBE_NEVER;
+  qingke_irq_enable(CH32_USBHS_NUMBER);
+}
+
+/*
  * The options and the compiler of the image, for a host that checks what
  * it is testing.
  */
@@ -1840,6 +1970,7 @@ int main(void) {
   counters.magic = COUNTERS_MAGIC;
   probe.magic    = PROBE_MAGIC;
   probe2.magic   = PROBE2_MAGIC;
+  probe3.magic   = PROBE3_MAGIC;
   probe2.mbi_gap_min = PROBE_NEVER;
   probe.build    = probe_build();
   usb_failure.magic = FAILURE_MAGIC;
@@ -1943,6 +2074,9 @@ int main(void) {
       break;
     case VREQ_RESET_SUSPEND:
       probe_reset_suspend(command_value, (bool)((command_index & 1U) != 0U));
+      break;
+    case VREQ_RESET_TRACE:
+      probe_reset_trace(command_value);
       break;
     default:
       break;
