@@ -214,10 +214,14 @@ static bool hal_lld_clock_configure(void) {
 void hal_lld_init(void) {
 
   /* The interrupt controller is not initialized here: the start-up code
-     of the port (crt0_qingke.S) leaves every source disabled, not pending
-     and at the lowest priority, with no threshold and no VTF channel in
-     use, whatever ran before it. Measured on the CH32V205 with an image
-     entered a second time without a reset.*/
+     of the port (crt0_qingke.S) disables every source, clears what is
+     pending and sets the lowest priority, no threshold and no VTF channel.
+     Measured on the CH32V205 with an image entered a second time without
+     a reset, from thread mode, with the controller left in use.
+     The start-up code cannot retire an interrupt that is being served,
+     and a peripheral left requesting pends again: code that enters this
+     image without a reset does it from thread mode with its interrupt
+     sources quiet.*/
 
   /* IRQ subsystem initialization.*/
   irqInit();

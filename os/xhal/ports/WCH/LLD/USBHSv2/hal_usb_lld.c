@@ -1471,10 +1471,12 @@ void usb_lld_serve_interrupt(hal_usb_driver_c *usbp) {
      have been suspended after the reset, with the interrupt held off for
      longer than the reset signalling, and the flag is all that tells. It
      is served with the state read from MIS_ST. Measured on the CH32V205 at
-     both speeds: the suspend bit reads clear from the read that first
-     shows the reset flag, so the flag of the suspend that the reset ended
-     finds the bus not suspended, as the reset procedure left the driver,
-     and nothing is notified.*/
+     both speeds, for the reset that follows an attach: the suspend bit
+     reads clear from the read that first shows the reset flag, so the flag
+     of the suspend that the reset ended finds the bus not suspended, as
+     the reset procedure left the driver, and nothing is notified. A reset
+     of a configured device and one that follows a resume have not been
+     measured.*/
   if ((flags & USBHS_INT_BUS_RST) != 0U) {
     u->INT_FG = (uint8_t)USBHS_INT_BUS_RST;
     _usb_reset(usbp);
