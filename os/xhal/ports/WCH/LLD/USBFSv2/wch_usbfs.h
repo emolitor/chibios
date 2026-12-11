@@ -187,7 +187,7 @@ typedef struct {
 #define USBFS_EP_R_RES_ACK              (0U << 2)   /**< Accepts data.      */
 #define USBFS_EP_R_RES_NAK              (2U << 2)   /**< Answers NAK.       */
 #define USBFS_EP_R_RES_STALL            (3U << 2)   /**< Answers STALL.     */
-#define USBFS_EP_TOG_AUTO               (1U << 4)   /**< EP1 to EP3 only.   */
+#define USBFS_EP_TOG_AUTO               (1U << 4)   /**< Not EP0 and EP4.   */
 #define USBFS_EP_T_TOG                  (1U << 6)   /**< Sends DATA1.       */
 #define USBFS_EP_R_TOG                  (1U << 7)   /**< Expects DATA1.     */
 /** Transmit direction bits.*/

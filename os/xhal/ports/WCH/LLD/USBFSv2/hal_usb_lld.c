@@ -223,7 +223,14 @@ static inline wch_usbfs_ep_t *usb_ep_regs(wch_usbfs_t *u, usbep_t ep) {
  */
 static inline volatile uint8_t *usb_ep_mode(wch_usbfs_t *u, usbep_t ep) {
 
-  return &u->UEP4_1_MOD + ep_mode_bits[ep].reg;
+  switch (ep_mode_bits[ep].reg) {
+  case 0U:
+    return &u->UEP4_1_MOD;
+  case 1U:
+    return &u->UEP2_3_MOD;
+  default:
+    return &u->UEP567_MOD;
+  }
 }
 
 /**
@@ -866,12 +873,15 @@ void usb_lld_stop(hal_usb_driver_c *usbp) {
     u->BASE_CTRL = (uint8_t)(USBFS_BASE_CTRL_RST_SIE |
                              USBFS_BASE_CTRL_CLR_ALL);
 
-    /* The pull-ups and the transceiver I/O are disabled: with no pull-up
-       mode the pads, left as start set them, float. The clocks of AFIO and
-       GPIOC stay enabled, they are shared with the PAL driver.*/
+    /* The pads are given back as GPIO in their reset state: floating
+       inputs, no pull-up, the transceiver I/O off and the transceiver
+       supplied directly by VDD, as the reference manual asks for GPIO use
+       (section 8.3.2.4). The clocks of AFIO and GPIOC stay enabled, they
+       are shared with the PAL driver.*/
     sts = chSysGetStatusAndLockX();
     usb_set_pullups(0U, 0U);
-    AFIO->CTLR &= ~AFIO_CTLR_USB_IOEN;
+    usb_set_pads(USBFS_PAD_FLOATING, USBFS_PAD_FLOATING, false, false);
+    AFIO->CTLR = (AFIO->CTLR & ~AFIO_CTLR_USB_IOEN) | AFIO_CTLR_USB_PHY_V33;
     chSysRestoreStatusX(sts);
 
     rccDisableUSBFS();
@@ -1093,6 +1103,19 @@ void usb_lld_disable_endpoints(hal_usb_driver_c *usbp) {
 
   /* Reset the buffers allocator.*/
   usbp->noffset = 0U;
+
+  /* A transaction of an endpoint being disabled, latched and not served
+     yet, belongs to a transfer that is gone: it is discarded before the
+     endpoint can be configured again, the interrupt would otherwise
+     account it to the new transfer. Endpoint zero events are kept.*/
+  if (!usbp->serving && ((u->INT_FG & USBFS_INT_TRANSFER) != 0U)) {
+    uint8_t st = u->INT_ST;
+
+    if (((st & USBFS_INT_ST_TOKEN_MASK) != USBFS_INT_ST_TOKEN_SETUP) &&
+        ((st & USBFS_INT_ST_ENDP_MASK) != 0U)) {
+      u->INT_FG = (uint8_t)USBFS_INT_TRANSFER;
+    }
+  }
 
   /* Only endpoint zero stays enabled, it has no enable bits.*/
   u->UEP4_1_MOD = 0U;
@@ -1422,14 +1445,17 @@ void usb_lld_wakeup_host(hal_usb_driver_c *usbp) {
      sleep: the D+ pull-up comes back only if the device is still
      attached.*/
   chSysLock();
-  if (usb_bus_is_switchable(usbp) &&
-      ((u->BASE_CTRL & USBFS_BASE_CTRL_DEV_PU_EN) != 0U)) {
-    usb_set_pullups(USBFS_PUE_ATTACHED, 0U);
+  if ((usbp->state != HAL_DRV_STATE_STOP) &&
+      (usbp->state != HAL_DRV_STATE_STOPPING)) {
+    if (usb_bus_is_switchable(usbp) &&
+        ((u->BASE_CTRL & USBFS_BASE_CTRL_DEV_PU_EN) != 0U)) {
+      usb_set_pullups(USBFS_PUE_ATTACHED, 0U);
+    }
+    else {
+      usb_set_pullups(0U, 0U);
+    }
+    usb_set_pads(USBFS_PAD_FLOATING, USBFS_PAD_PULL, false, true);
   }
-  else {
-    usb_set_pullups(0U, 0U);
-  }
-  usb_set_pads(USBFS_PAD_FLOATING, USBFS_PAD_PULL, false, true);
   chSysUnlock();
 }
 
@@ -1481,13 +1507,14 @@ void usb_lld_serve_interrupt(hal_usb_driver_c *usbp) {
     st = u->INT_ST;
     ep = (usbep_t)(st & USBFS_INT_ST_ENDP_MASK);
     usbp->serving = true;
-    if (ep <= (usbep_t)USB_MAX_ENDPOINTS) {
+    if ((st & USBFS_INT_ST_TOKEN_MASK) == USBFS_INT_ST_TOKEN_SETUP) {
+      /* Endpoint zero whatever the endpoint field says, the field is not
+         updated by a SETUP transaction. The same test as in
+         usb_setup_is_pending().*/
+      usb_serve_setup(usbp);
+    }
+    else if (ep <= (usbep_t)USB_MAX_ENDPOINTS) {
       switch (st & USBFS_INT_ST_TOKEN_MASK) {
-      case USBFS_INT_ST_TOKEN_SETUP:
-        /* Endpoint zero whatever the endpoint field says, the field is not
-           updated by a SETUP transaction.*/
-        usb_serve_setup(usbp);
-        break;
       case USBFS_INT_ST_TOKEN_IN:
         usb_serve_in(usbp, ep);
         break;
