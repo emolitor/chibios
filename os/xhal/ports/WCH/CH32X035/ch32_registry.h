@@ -52,6 +52,17 @@
 #define CH32_HAS_USART6                     FALSE
 #define CH32_HAS_USART7                     FALSE
 #define CH32_HAS_USART8                     FALSE
+
+/* EFL attributes. Every package has 62kB, programmed in 256 bytes pages
+   and erased in 1kB sectors (reference manual sections 20.1 and 20.4.3).
+   The HSI, which the controller needs, is the system clock and is always
+   on (reference manual section 3.3.2).*/
+#define CH32_HAS_EFL                        TRUE
+#define CH32_FLASH_MEMORY_BASE              0x08000000U
+#define CH32_FLASH_SIZE                     (62U * 1024U)
+#define CH32_FLASH_PAGE_SIZE                256U
+#define CH32_FLASH_SECTOR_SIZE              1024U
+#define CH32_HSI_IS_SYSCLK                  TRUE
 /** @} */
 
 #endif /* CH32_REGISTRY_H */

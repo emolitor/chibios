@@ -127,6 +127,11 @@
 #error "EFL not present in the selected device"
 #endif
 
+/* Registry attribute of the platforms with a switchable HSI.*/
+#if !defined(CH32_HSI_IS_SYSCLK)
+#define CH32_HSI_IS_SYSCLK                  FALSE
+#endif
+
 #if ((CH32_EFL_REWRITABLE) != TRUE) && ((CH32_EFL_REWRITABLE) != FALSE)
 #error "invalid CH32_EFL_REWRITABLE value, TRUE or FALSE"
 #endif

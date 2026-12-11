@@ -18,9 +18,10 @@
  * @file    EFLv1/hal_efl_lld.c
  * @brief   CH32 Embedded Flash subsystem low level driver source.
  * @details The main memory is programmed in 256 bytes pages through the
- *          fast programming buffer and erased in 2kB sectors with the
- *          standard page erase, as described in the reference manual,
- *          sections 27.4.3 and 27.4.5. The operations run from RAM with
+ *          fast programming buffer and erased in sectors with the
+ *          standard page erase, 2kB on the CH32V205 (reference manual
+ *          sections 27.4.3 and 27.4.5) and 1kB on the CH32X035 (reference
+ *          manual sections 20.4.3 and 20.4.5). The operations run from RAM with
  *          the interrupts disabled, the fast ones of the advanced mode
  *          included. The manuals do not describe what the core does when
  *          it fetches from the flash while the controller is busy, on a
@@ -41,7 +42,8 @@
  *          application using this driver links with
  *          @p --no-warn-rwx-segments.
  * @note    The fast 256 bytes erase and the block erase of the control
- *          register bit 23 are not used.
+ *          register bit 23 (64kB on the CH32V205, 32kB on the CH32X035) are
+ *          not used.
  *
  * @addtogroup HAL_EFL
  * @{
@@ -67,10 +69,18 @@
 #define CH32_EFL_RES_TIMEOUT                1U
 #define CH32_EFL_RES_WRPRT                  2U
 
+/* Block erase bit of FLASH_CTLR, bit 23 on both families, named after the
+   size of the block it erases.*/
+#if defined(FLASH_CTLR_BER64)
+#define CH32_EFL_CTLR_BER                   FLASH_CTLR_BER64
+#else
+#define CH32_EFL_CTLR_BER                   FLASH_CTLR_BER32
+#endif
+
 /* Operation bits of FLASH_CTLR, all cleared outside of an operation.*/
 #define CH32_EFL_CTLR_OPS                                                   \
   (FLASH_CTLR_PER | FLASH_CTLR_MER | FLASH_CTLR_OBER | FLASH_CTLR_FTPG |    \
-   FLASH_CTLR_FTER | FLASH_CTLR_BER64)
+   FLASH_CTLR_FTER | CH32_EFL_CTLR_BER)
 
 /* Status acknowledge: EOP and WRPRTERR are cleared by writing one,
    FWAKE_FLAG is cleared by writing zero and is left unchanged by the one
@@ -488,7 +498,9 @@ msg_t efl_lld_start(hal_efl_driver_c *self) {
   /* The controller needs the HSI to program and erase (reference manual
      section 27.2.2). The platform leaves it on and out of its 1MHz low
      power mode, which the driver does not support. The clock control
-     register is shared with the platform, it is changed under lock.*/
+     register is shared with the platform, it is changed under lock. Where
+     the HSI is the system clock it is always on and nothing is checked.*/
+#if CH32_HSI_IS_SYSCLK == FALSE
   if ((RCC->CTLR & RCC_CTLR_HSILP) != 0U) {
     return HAL_RET_HW_FAILURE;
   }
@@ -499,6 +511,7 @@ msg_t efl_lld_start(hal_efl_driver_c *self) {
                           CH32_CFG_OSCILLATORS_STARTUP_TIME, NULL)) {
     return HAL_RET_HW_FAILURE;
   }
+#endif
 
   /* The controller can only be busy because of an operation started
      elsewhere, by a debugger for example, it is left alone.*/
