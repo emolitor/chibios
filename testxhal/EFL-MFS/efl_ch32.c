@@ -4,9 +4,10 @@
 */
 
 /*
- * CH32V205 EFL driver test. It uses sectors 120 to 127, the top 16kB of the
- * flash, writes its findings to efl_log and parks with the interrupts
- * disabled, where a debug probe can read the record.
+ * CH32 EFL driver test. It uses the top of the flash, sectors 120 to 127
+ * (16kB) on the CH32V205 and 53 to 61 (9kB) on the CH32X035, writes its
+ * findings to efl_log and parks with the interrupts disabled, where a debug
+ * probe can read the record.
  *
  * A timer interrupt runs during the program and erase tests, in the
  * advanced interrupt mode it is a fast interrupt with its handler in RAM,
@@ -44,6 +45,20 @@
 
 #define ADVANCED_MODE           (RISCV_QINGKE_SIMPLIFIED_PRIORITY == FALSE)
 
+/* The timer of the interrupt storm, a general purpose one: TIM2 on the
+   CH32V205, TIM3 on the CH32X035, where TIM2 is an advanced timer.*/
+#if CH32_HSI_IS_SYSCLK == TRUE
+#define STORM_TIM               TIM3
+#define STORM_IRQN              TIM3_IRQn
+#define STORM_HANDLER           VectorD8
+#define STORM_CLOCK_ENABLE()    (RCC->APB1PCENR |= RCC_APB1PCENR_TIM3EN)
+#else
+#define STORM_TIM               TIM2
+#define STORM_IRQN              TIM2_IRQn
+#define STORM_HANDLER           VectorB0
+#define STORM_CLOCK_ENABLE()    (RCC->PB1PCENR |= RCC_PB1PCENR_TIM2EN)
+#endif
+
 /* In the compact mode the kernel lock masks the timer interrupt too, the
    negative control would show nothing.*/
 #if (EFL_TEST_UNMASKED == TRUE) && !ADVANCED_MODE
@@ -52,7 +67,7 @@
 
 /* The driver serves the timer interrupt while the controller is busy.*/
 #define BUSY_WINDOW                                                         \
-  (((CH32_EFL_BUSY_IRQ_MASK1) & (1U << (TIM2_IRQn - 32U))) != 0U)
+  (((CH32_EFL_BUSY_IRQ_MASK1) & (1U << (STORM_IRQN - 32U))) != 0U)
 
 #if (CH32_EFL_BUSY_WINDOW == TRUE) && !BUSY_WINDOW
 #error "the busy window must be the timer interrupt"
@@ -66,18 +81,26 @@
 #define BUSY_SERVED             (BUSY_WINDOW && ADVANCED_MODE)
 
 #define EFL_LOG_MAGIC           0x5445464CU
-#define TEST_FIRST_SECTOR       120U
-#define TEST_SECTORS            8U
-#define CYCLE_FIRST_SECTOR      124U
+/* The region: two sectors programmed first, the unaligned requests over
+   eight pages (one sector on the CH32V205, two on the CH32X035), a spare
+   sector, then the four sectors of the erase and program cycles.*/
+#define FLASH_SECTORS           (CH32_FLASH_SIZE / CH32_FLASH_SECTOR_SIZE)
+#define UNIT                    (8U * PAGE)
+#define UNIT_SECTORS            (UNIT / SECTOR)
 #define CYCLE_SECTORS           4U
+#define TEST_SECTORS            (3U + UNIT_SECTORS + CYCLE_SECTORS)
+#define TEST_FIRST_SECTOR       (FLASH_SECTORS - TEST_SECTORS)
+#define UNALIGNED_SECTOR        (TEST_FIRST_SECTOR + 2U)
+#define SPARE_SECTOR            (UNALIGNED_SECTOR + UNIT_SECTORS)
+#define CYCLE_FIRST_SECTOR      (SPARE_SECTOR + 1U)
 #define CYCLES                  200U
 #define CYCLE_SEED              100U
 
 #define PAGE                    CH32_FLASH_PAGE_SIZE
 #define SECTOR                  CH32_FLASH_SECTOR_SIZE
 
-/* Timer interrupt period, in timer clock cycles.*/
-#define STORM_RELOAD            7199U
+/* Timer interrupt period, in timer clock cycles: 50us.*/
+#define STORM_RELOAD            ((CH32_HCLK / 20000U) - 1U)
 
 /* SysTick counts per microsecond.*/
 #define COUNTS_US               (CH32_HCLK / 1000000U)
@@ -86,12 +109,22 @@
 #define LATENCY_SLACK           (200U * COUNTS_US)
 
 /* Longest masked window allowed whatever was measured: the datasheet
-   maximum of a sector erase, 7.5ms.*/
+   maximum of a sector erase, 7.5ms on the CH32V205, 3.3ms on the CH32X035
+   (datasheet table 3-11).*/
+#if CH32_HSI_IS_SYSCLK == TRUE
+#define LATENCY_CAP             (3300U * COUNTS_US)
+#else
 #define LATENCY_CAP             (7500U * COUNTS_US)
+#endif
 
 /* Longest masked window allowed during a multi-page program call: the
-   datasheet maximum of one page program, 2.5ms.*/
+   datasheet maximum of one page program, 2.5ms on the CH32V205, 2.0ms on
+   the CH32X035.*/
+#if CH32_HSI_IS_SYSCLK == TRUE
+#define PAGE_CAP                (2000U * COUNTS_US)
+#else
 #define PAGE_CAP                (2500U * COUNTS_US)
+#endif
 
 /* Longest gap between two timer interrupts when the driver serves them
    while the controller is busy: the buffer load of a page program and the
@@ -159,7 +192,7 @@ struct efl_log {
   uint32_t      checks;
   uint32_t      mode;               /* Bit 0 advanced, 1 rewritable,
                                        2 unmasked negative control,
-                                       3 served while busy.*/
+                                       3 served while busy, 4 CH32X035.*/
   uint32_t      hclk;
   uint32_t      last_error;         /* Last unexpected driver error.*/
   uint32_t      prog_count;         /* One page programs, SysTick counts.*/
@@ -197,9 +230,9 @@ extern uint8_t __textdata_base__[], __data_base__[], __data_end__[];
 /* Test local variables.                                                     */
 /*===========================================================================*/
 
-static uint8_t buf[SECTOR];
-static uint8_t snap[SECTOR];
-static uint8_t rdbuf[SECTOR];
+static uint8_t buf[UNIT];
+static uint8_t snap[UNIT];
+static uint8_t rdbuf[UNIT];
 static uint8_t ref[SECTOR];
 static const uint8_t zeros[PAGE];
 
@@ -269,7 +302,7 @@ RAMFN __attribute__((used)) static void storm_body(void) {
   uint32_t now, gap;
 
   now = QINGKE_STK(QINGKE_STK_CNT);
-  TIM2->INTFR = 0U;
+  STORM_TIM->INTFR = 0U;
   if ((FLASH->STATR & FLASH_STATR_BSY) != 0U) {
     efl_log.isr_bsy++;
   }
@@ -292,7 +325,7 @@ static void storm_fast_entry(void) {
   __asm__ ("call    storm_body\n\tmret");
 }
 #else
-CH_IRQ_HANDLER(VectorB0) {
+CH_IRQ_HANDLER(STORM_HANDLER) {
 
   CH_IRQ_PROLOGUE();
   storm_body();
@@ -302,31 +335,31 @@ CH_IRQ_HANDLER(VectorB0) {
 
 static void storm_start(void) {
 
-  RCC->PB1PCENR  |= RCC_PB1PCENR_TIM2EN;
-  TIM2->CTLR1     = 0U;
-  TIM2->PSC       = 0U;
-  TIM2->ATRLR     = STORM_RELOAD;
-  TIM2->CNT       = 0U;
-  TIM2->INTFR     = 0U;
-  TIM2->DMAINTENR = GPTM_DMAINTENR_UIE;
+  STORM_CLOCK_ENABLE();
+  STORM_TIM->CTLR1     = 0U;
+  STORM_TIM->PSC       = 0U;
+  STORM_TIM->ATRLR     = STORM_RELOAD;
+  STORM_TIM->CNT       = 0U;
+  STORM_TIM->INTFR     = 0U;
+  STORM_TIM->DMAINTENR = GPTM_DMAINTENR_UIE;
 #if ADVANCED_MODE
-  pficEnableFastVector(0U, TIM2_IRQn, 0U, storm_fast_entry);
+  pficEnableFastVector(0U, STORM_IRQN, 0U, storm_fast_entry);
 #else
-  pficEnableVector(TIM2_IRQn, 3U);
+  pficEnableVector(STORM_IRQN, 3U);
 #endif
-  TIM2->CTLR1     = GPTM_CTLR1_CEN;
+  STORM_TIM->CTLR1     = GPTM_CTLR1_CEN;
 }
 
 static void storm_stop(void) {
 
-  TIM2->CTLR1     = 0U;
-  TIM2->DMAINTENR = 0U;
+  STORM_TIM->CTLR1     = 0U;
+  STORM_TIM->DMAINTENR = 0U;
 #if ADVANCED_MODE
-  pficDisableFastVector(0U, TIM2_IRQn);
+  pficDisableFastVector(0U, STORM_IRQN);
 #else
-  pficDisableVector(TIM2_IRQn);
+  pficDisableVector(STORM_IRQN);
 #endif
-  TIM2->INTFR     = 0U;
+  STORM_TIM->INTFR     = 0U;
 }
 
 #if EFL_TEST_UNMASKED == TRUE
@@ -584,6 +617,7 @@ static bool unlocked(void) {
   return (FLASH->CTLR & (FLASH_CTLR_LOCK | FLASH_CTLR_FLOCK)) == 0U;
 }
 
+#if CH32_HSI_IS_SYSCLK == FALSE
 static void rcc_ctlr_change(uint32_t clear, uint32_t set) {
   syssts_t sts;
 
@@ -591,6 +625,7 @@ static void rcc_ctlr_change(uint32_t clear, uint32_t set) {
   RCC->CTLR = (RCC->CTLR & ~clear) | set;
   chSysRestoreStatusX(sts);
 }
+#endif
 
 /*===========================================================================*/
 /* Test steps.                                                               */
@@ -605,11 +640,19 @@ static void test_descriptor(void) {
 #endif
   CHECK(d->attributes == attr, FAIL_DESCRIPTOR);
   CHECK(d->page_size == 256U, FAIL_DESCRIPTOR);
+#if CH32_HSI_IS_SYSCLK == TRUE
+  CHECK(d->sectors_count == 62U, FAIL_DESCRIPTOR);
+  CHECK(d->sectors == NULL, FAIL_DESCRIPTOR);
+  CHECK(d->sectors_size == 1024U, FAIL_DESCRIPTOR);
+  CHECK(d->address == (uint8_t *)0x08000000U, FAIL_DESCRIPTOR);
+  CHECK(d->size == 62U * 1024U, FAIL_DESCRIPTOR);
+#else
   CHECK(d->sectors_count == 128U, FAIL_DESCRIPTOR);
   CHECK(d->sectors == NULL, FAIL_DESCRIPTOR);
   CHECK(d->sectors_size == 2048U, FAIL_DESCRIPTOR);
   CHECK(d->address == (uint8_t *)0x08000000U, FAIL_DESCRIPTOR);
   CHECK(d->size == 256U * 1024U, FAIL_DESCRIPTOR);
+#endif
   efl_log.phases |= PH_DESCRIPTOR;
 }
 
@@ -638,6 +681,7 @@ static void test_lock(void) {
   efl_log.phases |= PH_LOCK;
 }
 
+#if CH32_HSI_IS_SYSCLK == FALSE
 /* The system runs from the PLL on the HSE, the HSI is free. The driver
    refuses its low power mode, starts it when it is off and leaves it on.
    The rest of the test runs with the HSI that the driver started.*/
@@ -662,6 +706,14 @@ static void test_hsi(void) {
   CHECK(unlocked(), FAIL_LOCK);
   efl_log.phases |= PH_HSI;
 }
+#else
+/* The HSI is the system clock: the driver starts with nothing to check.*/
+static void test_hsi(void) {
+
+  CHECK(drvStart(&EFLD1, NULL) == HAL_RET_SUCCESS, FAIL_START);
+  CHECK(unlocked(), FAIL_LOCK);
+}
+#endif
 
 static void test_erase(void) {
   flash_sector_t s;
@@ -730,7 +782,7 @@ static void test_verify(void) {
   efl_log.phases |= PH_VERIFY;
 }
 
-/* Unaligned requests and requests across pages in sector 122.*/
+/* Unaligned requests and requests across pages, over eight pages.*/
 static const struct {
   uint16_t offset;
   uint16_t size;
@@ -743,13 +795,13 @@ static const struct {
 
 #define UNALIGNED_REQS  (sizeof unaligned_req / sizeof unaligned_req[0])
 
-/* The data of the requests in data, the image of sector 122 after them in
-   img: the requested bytes, all others erased.*/
+/* The data of the requests in data, the image of the eight pages after them
+   in img: the requested bytes, all others erased.*/
 static void unaligned_image(uint8_t *img, uint8_t *data) {
   unsigned i;
 
-  fill(data, SECTOR, 3U);
-  memset(img, 0xFF, SECTOR);
+  fill(data, UNIT, 3U);
+  memset(img, 0xFF, UNIT);
   for (i = 0U; i < UNALIGNED_REQS; i++) {
     memcpy(img + unaligned_req[i].offset, data + unaligned_req[i].offset,
            unaligned_req[i].size);
@@ -759,7 +811,7 @@ static void unaligned_image(uint8_t *img, uint8_t *data) {
 /* Unaligned requests and requests across pages, the rest of each page is
    left erased.*/
 static void test_unaligned(void) {
-  flash_offset_t base = sector_offset(TEST_FIRST_SECTOR + 2U);
+  flash_offset_t base = sector_offset(UNALIGNED_SECTOR);
   unsigned i;
 
   unaligned_image(snap, buf);
@@ -769,11 +821,11 @@ static void test_unaligned(void) {
           FAIL_PROGRAM);
   }
 
-  /* The image of the whole sector: programmed bytes where requested, all
+  /* The image of the eight pages: programmed bytes where requested, all
      the others erased, page 7 untouched.*/
-  CHECK(views_match(base, snap, SECTOR), FAIL_NEIGHBOURS);
+  CHECK(views_match(base, snap, UNIT), FAIL_NEIGHBOURS);
   CHECK(is_blank(base + (7U * PAGE), PAGE), FAIL_NEIGHBOURS);
-  CHECK(is_blank(sector_offset(TEST_FIRST_SECTOR + 3U), SECTOR),
+  CHECK(is_blank(sector_offset(SPARE_SECTOR), SECTOR),
         FAIL_NEIGHBOURS);
   efl_log.phases |= PH_UNALIGNED;
 }
@@ -781,7 +833,7 @@ static void test_unaligned(void) {
 /* A request of erased bytes only does not program the page: it stays
    erased, quickly, and can be programmed afterwards.*/
 static void test_blank_request(void) {
-  flash_offset_t page = sector_offset(TEST_FIRST_SECTOR + 3U) + (2U * PAGE);
+  flash_offset_t page = sector_offset(SPARE_SECTOR) + (2U * PAGE);
   uint32_t dt;
 
   memset(snap, 0xFF, PAGE);
@@ -801,8 +853,8 @@ static void test_blank_request(void) {
    the memory unchanged, also when its first page is erased. The requests
    are zeros: programmed by mistake, they would change the page.*/
 static void test_refusal(void) {
-  flash_offset_t base = sector_offset(TEST_FIRST_SECTOR + 2U);
-  flash_offset_t next = sector_offset(TEST_FIRST_SECTOR + 3U);
+  flash_offset_t base = sector_offset(UNALIGNED_SECTOR);
+  flash_offset_t next = sector_offset(SPARE_SECTOR);
 
   memcpy(snap, flash_at(base), PAGE);
   CHECK(prog(base + 10U, 4U, zeros) == FLASH_ERROR_PROGRAM, FAIL_REFUSAL);
@@ -824,7 +876,7 @@ static void test_refusal(void) {
    programmed bytes it fails its read-back and changes nothing, over erased
    ones it succeeds. The page is programmed four times.*/
 static void test_rewrite(void) {
-  flash_offset_t page = sector_offset(TEST_FIRST_SECTOR + 3U) + (3U * PAGE);
+  flash_offset_t page = sector_offset(SPARE_SECTOR) + (3U * PAGE);
   static const uint8_t ones[4] = {0xFFU, 0xFFU, 0xFFU, 0xFFU};
   static const uint8_t first = 0xCCU, second = 0xAAU;
   uint32_t dt;
@@ -874,14 +926,14 @@ static void test_unmasked(void) {
 }
 #endif
 
-/* Sector 123 below the cycle sectors keeps its content.*/
+/* The spare sector below the cycle sectors keeps its content.*/
 static bool below_ok(void) {
 
   return CHECK(memcmp(flash_at(sector_offset(CYCLE_FIRST_SECTOR - 1U)), ref,
                       SECTOR) == 0, FAIL_NEIGHBOURS);
 }
 
-/* A cycle sector before the seeding: erased, sector 127 with its last word
+/* A cycle sector before the seeding: erased, the last one with its last word
    programmed to zeros (test_verify()).*/
 static bool unseeded_ok(flash_sector_t s) {
   flash_offset_t base = sector_offset(s);
@@ -896,7 +948,7 @@ static bool unseeded_ok(flash_sector_t s) {
 }
 
 /* The cycle sectors other than the one of cycle c hold the data of the
-   three cycles before c, sector 123 its own.*/
+   three cycles before c, the spare sector its own.*/
 static bool peers_ok(unsigned c) {
   bool ok = true;
   unsigned k;
@@ -978,7 +1030,7 @@ static void test_cycles(void) {
   CHECK(sector_holds(TEST_FIRST_SECTOR, 1U), FAIL_NEIGHBOURS);
   CHECK(sector_holds(TEST_FIRST_SECTOR + 1U, 2U), FAIL_NEIGHBOURS);
   unaligned_image(buf, rdbuf);
-  CHECK(views_match(sector_offset(TEST_FIRST_SECTOR + 2U), buf, SECTOR),
+  CHECK(views_match(sector_offset(UNALIGNED_SECTOR), buf, UNIT),
         FAIL_NEIGHBOURS);
   (void)peers_ok(CYCLES);
   CHECK(sector_holds(CYCLE_FIRST_SECTOR + (CYCLES % CYCLE_SECTORS),
@@ -1027,7 +1079,8 @@ int main(void) {
   efl_log.mode  = (ADVANCED_MODE ? 1U : 0U) |
                   ((CH32_EFL_REWRITABLE) == TRUE ? 2U : 0U) |
                   (EFL_TEST_UNMASKED == TRUE ? 4U : 0U) |
-                  (BUSY_WINDOW ? 8U : 0U);
+                  (BUSY_WINDOW ? 8U : 0U) |
+                  (CH32_HSI_IS_SYSCLK == TRUE ? 16U : 0U);
 
   /* The image must end below the sectors that the test erases.*/
   efl_log.image_end = (uint32_t)(uintptr_t)__textdata_base__ +
@@ -1055,7 +1108,7 @@ int main(void) {
   test_rewrite();
 #endif
 
-  /* Sector 123 is not written again, later erases must leave it so.*/
+  /* The spare sector is not written again, later erases must leave it so.*/
   memcpy(ref, flash_at(sector_offset(CYCLE_FIRST_SECTOR - 1U)), SECTOR);
 #if EFL_TEST_UNMASKED == TRUE
   test_unmasked();
