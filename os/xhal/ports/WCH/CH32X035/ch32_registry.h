@@ -63,6 +63,10 @@
 #define CH32_FLASH_PAGE_SIZE                256U
 #define CH32_FLASH_SECTOR_SIZE              1024U
 #define CH32_HSI_IS_SYSCLK                  TRUE
+
+/* USB attributes. The full speed controller, device mode, on PC16 (D-)
+   and PC17 (D+), reference manual chapter 18.*/
+#define CH32_HAS_USBFS                      TRUE
 /** @} */
 
 #endif /* CH32_REGISTRY_H */
