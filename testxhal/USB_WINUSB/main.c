@@ -126,6 +126,11 @@
                                            recorded after it, ms, in
                                            wValue.                          */
 #define VREQ_GET_PROBE3         0x13U   /* IN, the probe3 structure.        */
+#define VREQ_DETACH_RESET       0x14U   /* Attach with the interrupt masked
+                                           and detach with the bus reset
+                                           not served, time to wait for
+                                           it, ms, in wValue.               */
+#define VREQ_GET_PROBE4         0x15U   /* IN, the probe4 structure.        */
 
 /* Largest data stage of the requests that carry data.*/
 #define VREQ_DATA_SIZE          256U
@@ -430,6 +435,26 @@ struct probe3 {
 };
 
 static struct probe3 probe3;
+
+#define PROBE4_MAGIC            0x35505557U     /* "WUP5" */
+
+/* Returned by VREQ_GET_PROBE4, keep the layout. The INT_FG samples are
+   taken before the detach, after it and 50ms after the interrupt has been
+   enabled again, in bits 0 to 7, 8 to 15 and 16 to 23.*/
+struct probe4 {
+  uint32_t                  magic;
+  uint32_t                  runs;               /* Times executed.          */
+  uint32_t                  reset_ms;           /* Attach to the reset
+                                                   flag, PROBE_NEVER if
+                                                   none.                    */
+  uint32_t                  int_fg;
+  uint32_t                  resets;             /* Bus resets served from
+                                                   the detach to the end of
+                                                   the 50ms.                */
+  uint32_t                  state;              /* Driver state then.       */
+};
+
+static struct probe4 probe4;
 
 #define FAILURE_MAGIC           0x4C494146U     /* "FAIL" */
 
@@ -1098,6 +1123,16 @@ static msg_t test_setup(void *ip, bool *handledp) {
     return usbEp0Reply(usbp, (const uint8_t *)&reply, sizeof reply);
   }
 
+  if ((req[0] == 0xC0U) && (req[1] == VREQ_GET_PROBE4)) {
+    static struct probe4 reply4;
+
+    chSysLock();
+    reply4 = probe4;
+    chSysUnlock();
+
+    return usbEp0Reply(usbp, (const uint8_t *)&reply4, sizeof reply4);
+  }
+
   if ((req[0] == 0xC0U) && (req[1] == VREQ_GET_PROBE3)) {
     static struct probe3 reply3;
 
@@ -1201,6 +1236,7 @@ static msg_t test_setup(void *ip, bool *handledp) {
     case VREQ_MASK_BULK_IN:
     case VREQ_RESET_SUSPEND:
     case VREQ_RESET_TRACE:
+    case VREQ_DETACH_RESET:
       /* One command at a time, the host is told.*/
       if (command_pending) {
         break;
@@ -1801,6 +1837,62 @@ static void probe_reset_suspend(unsigned time, bool clear) {
 }
 
 /*
+ * Detaches from the bus with a bus reset received and not served. The
+ * device detaches, masks the interrupt of its controller and attaches: the
+ * host resets the bus and the device detaches again before the interrupt
+ * is enabled. The reset belongs to a connection that has ended, the driver
+ * must not serve it: its state does not change until the host resets the
+ * bus after the next attach. The host is attached to again after
+ * DETACH_LATCHED_MS.
+ */
+static void probe_detach_reset(unsigned time) {
+  wch_usbhs_t *u = USBD1.usbhs;
+  systime_t start;
+  uint32_t ms, reset, fg, resets, state;
+
+  usbDisconnectBus(&USBD1);
+  chThdSleepMilliseconds(RESET_SUSPEND_DETACH_MS);
+  qingke_irq_disable(CH32_USBHS_NUMBER);
+  counters.reconnects++;
+  usbConnectBus(&USBD1);
+  start = chVTGetSystemTime();
+  reset = PROBE_NEVER;
+  while (true) {
+    ms = probe_elapsed(start);
+    if ((u->INT_FG & USBHS_INT_BUS_RST) != 0U) {
+      reset = ms;
+      break;
+    }
+    if (ms >= (uint32_t)time) {
+      break;
+    }
+    chThdSleepMilliseconds(1);
+  }
+
+  fg     = (uint32_t)u->INT_FG;
+  resets = counters.resets;
+  usbDisconnectBus(&USBD1);
+  fg |= (uint32_t)u->INT_FG << 8;
+  qingke_irq_enable(CH32_USBHS_NUMBER);
+
+  chThdSleepMilliseconds(50);
+  chSysLock();
+  fg |= (uint32_t)u->INT_FG << 16;
+  state = (uint32_t)drvGetStateX(&USBD1);
+  probe4.magic    = PROBE4_MAGIC;
+  probe4.runs++;
+  probe4.reset_ms = reset;
+  probe4.int_fg   = fg;
+  probe4.resets   = counters.resets - resets;
+  probe4.state    = state;
+  chSysUnlock();
+
+  chThdSleepMilliseconds(DETACH_LATCHED_MS - 50U);
+  counters.reconnects++;
+  usbConnectBus(&USBD1);
+}
+
+/*
  * The link state and the bus flags around a bus reset that ends a suspend,
  * which every attach is: the bus is idle until the host resets it. The
  * device detaches, masks the interrupt of its controller and attaches, then
@@ -2077,6 +2169,9 @@ int main(void) {
       break;
     case VREQ_RESET_TRACE:
       probe_reset_trace(command_value);
+      break;
+    case VREQ_DETACH_RESET:
+      probe_detach_reset(command_value);
       break;
     default:
       break;
