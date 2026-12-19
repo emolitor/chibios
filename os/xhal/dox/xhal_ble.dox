@@ -1,0 +1,669 @@
+/* SPDX-License-Identifier: Apache-2.0
+ * Copyright (c) 2026 Eric Molitor
+ */
+
+/**
+ * @defgroup HAL_BLE_BINDINGS Bluetooth LE peripheral bindings
+ * @brief   Connects a portable BLE controller to a timed packet radio.
+ * @details See @ref xhal_ble for ownership, timing and an example.
+ * @ingroup HAL_SUPPORT
+ */
+
+/**
+ * @defgroup HAL_BLE_RADIO CH5 packet radio
+ * @brief   Demo driver with one active transfer and one completion ticket.
+ * @ingroup HAL_BLE_BINDINGS
+ */
+
+/**
+ * @defgroup HAL_BLE_ADAPTERS Board security adapters
+ * @brief   Software or hardware AES, seed provisioning and bond storage.
+ * @ingroup HAL_BLE_BINDINGS
+ */
+
+/**
+ * @defgroup BLE_PROTOCOL Portable Bluetooth LE protocol
+ * @brief   Peripheral link layer, fixed channels, host and profiles.
+ * @details The protocol code in @p os/various/ble has no RT or XHAL
+ *          dependencies. The @ref HAL_BLE_BINDINGS group describes one
+ *          execution environment.
+ * @ingroup HAL_SUPPORT
+ */
+
+/**
+ * @page xhal_ble Bluetooth LE on CH57xx and CH59xx
+ * @tableofcontents{html:2}
+ *
+ * The same peripheral stack drives a one-button keyboard and a UART
+ * bridge with Battery Service. Both applications use LE Secure Connections
+ * Passkey Entry, link encryption and a persistent bond. Each accepts one
+ * central at a time. The prototype uses legacy advertising, LE 1M, 27-byte
+ * data payloads and an ATT MTU of 23.
+ *
+ * This guide covers the generic CH572D and WeAct CH592F. Check the exact
+ * part, pinout, clock tree and flash map before porting to another family
+ * member. The CH570 needs a software AES provider. These CH572D images
+ * check the silicon ID and are not a CH570 board port.
+ *
+ * @section ble_examples Choosing an example
+ *
+ * Start with the wired test, then use @p MODE=secure with a GATT client or
+ * @p MODE=keyboard with a Bluetooth HID host. macOS can pair with the
+ * keyboard from Bluetooth Settings. The UART bridge needs a central that
+ * can subscribe and write GATT characteristics. It does not create a
+ * serial device on the Mac. The serial device in this guide belongs to
+ * the debug probe.
+ *
+ * | Example | CH572D | CH592F | What to expect |
+ * |---------|--------|--------|----------------|
+ * | Wired RT/XHAL test | Yes | Yes | GPIO edges, timing and UART echo |
+ * | @p secure | CH57UART | CH59UART | Encrypted UART and Battery Level |
+ * | @p secure @p BATTERY_TEST=1 | CH57UART | CH59UART | Same bond, scripted battery updates |
+ * | @p keyboard | ChibiOS 572K | ChibiOS Keys | Encrypted press and release |
+ *
+ * @subsection ble_fixture CH59xx radio and lab modes
+ *
+ * The CH592F radio Makefile also accepts the following @p MODE values.
+ * Only @p secure, @p secure-soak and @p keyboard use the pairing adapter.
+ * A controlled peer must implement the corresponding test protocol.
+ *
+ * | Mode | Peer | Purpose |
+ * |------|------|---------|
+ * | @p adv | Active scanner | Nonconnectable advertisements and scan responses on 37–39 |
+ * | @p bench | Known scanner | Same exchange with both addresses filtered |
+ * | @p trial | UART test harness and scanner | A timed single-channel advertising trial |
+ * | @p echo | Matching raw radio | BASIC 1M echo with FUN1 sequence on channel 39 |
+ * | @p link | Controlled central | Compare CONNECT_IND with the configured trial |
+ * | @p uart | Controlled central | Directed UART link at a 7.5 ms interval |
+ * | @p soak | Controlled central | Directed link with generated test traffic |
+ * | @p peripheral | GATT client | Unencrypted UART and Battery for lab use |
+ * | @p secure-soak | GATT client and serial harness | Encrypted 20-byte records and timing counters |
+ *
+ * @section ble_build Wiring and building
+ *
+ * Use a single 3.3 V supply and common ground. Select the WCH-LinkE by
+ * USB serial number when more than one is connected. Connect the matching
+ * debug signals to the pads on the board. The target USB port is unused.
+ * Both probe UARTs use 115200 baud, eight data bits, no parity, one stop
+ * bit and no flow control.
+ *
+ * | Connection | CH572D | WeAct CH592F |
+ * |------------|--------|--------------|
+ * | Debug | PA0 SWDIO, PA1 SWCLK | Board debug header, SWDIO and SWCLK |
+ * | Probe UART RX | PA3, UART1 TX | PB7, UART0 TX |
+ * | Probe UART TX | PA2, UART1 RX | PB4, UART0 RX |
+ * | Normally open key to ground | PA9 | PB22 |
+ * | Leave open for the wired self-test | PA8 | PA8 |
+ *
+ * Use GNU Make, the @p riscv-none-elf GCC tools and Python 3.9 or later.
+ * The reference build used xPack GCC 15.2.0. Run the block for your board
+ * from the repository root. Each radio build has its own object directory.
+ * Specify @p MODE explicitly, since a plain make selects @p secure on
+ * CH572D and @p adv on CH592F.
+ *
+ * @subsection ble_build57 CH57xx build for CH572D
+ *
+ * @code{.sh}
+ * make -C demos/WCH/RT-XHAL-CH572D
+ * cd demos/WCH/RT-XHAL-CH572D-RADIO
+ * make MODE=secure AES=software check-image
+ * make MODE=keyboard AES=software check-image
+ * make MODE=secure AES=hardware BATTERY_TEST=1 check-image
+ * make MODE=keyboard AES=hardware check-image
+ * @endcode
+ *
+ * @subsection ble_build59 CH59xx build for WeAct CH592F
+ *
+ * @code{.sh}
+ * make -C demos/WCH/RT-XHAL-WEACT-CH592F
+ * cd demos/WCH/RT-XHAL-WEACT-CH592F-RADIO
+ * make MODE=secure AES=hardware check-image
+ * make MODE=keyboard AES=hardware check-image
+ * make MODE=secure AES=hardware BATTERY_TEST=1 check-image
+ * make MODE=keyboard AES=software check-image
+ * @endcode
+ *
+ * @subsection ble_images Selecting the binary
+ *
+ * CH572D defaults to software AES. CH592F defaults to hardware AES.
+ * Both accept either provider in the secure UART and keyboard builds.
+ * Changing providers does not change the profile identity or bond format.
+ * Use images from the correct board directory. The filenames are identical.
+ *
+ * | Profile | Hardware AES under build/ | Software AES under build/ |
+ * |---------|---------------------------|---------------------------|
+ * | UART | secure/radio.bin | secure-soft/radio.bin |
+ * | Scripted Battery | secure-battery/radio.bin | secure-battery-soft/radio.bin |
+ * | Keyboard | keyboard/radio.bin | keyboard-soft/radio.bin |
+ *
+ * Run @p check-image after each build. It checks the vectors, SRAM code,
+ * complete image size, profile, AES object and protocol dependencies.
+ * Inspect @p __heap_end__ minus @p __heap_base__ in the map if changing
+ * buffers or stacks. This is unallocated space after reserving stacks.
+ * Measure stack high-water marks separately.
+ *
+ * @subsection ble_first Wired self-test
+ *
+ * First program @p build/ch.bin from the matching directory without the
+ * @p -RADIO suffix. Open the UART before reset. Look for the board name,
+ * @p CLOCK and then @p PASS. The test changes the internal pulls on PA8
+ * to exercise both edges and compares a 100 ms sleep with the free-running
+ * counter. The clock check shares HCLK with the kernel. It tests agreement,
+ * without measuring absolute crystal accuracy. After PASS, send a binary pattern including
+ * zero and 0xFF and compare every returned byte. If UART is silent, check
+ * the probe, crossed TX/RX and selected clock. Resolve any failure here
+ * before testing the radio.
+ *
+ * @section ble_program Programming the target
+ *
+ * Select the correct application and check the detected part. Preserve
+ * the upper four CodeFlash sectors listed under @ref ble_store. Write
+ * only the selected binary at offset zero. Avoid chip erase. Read back
+ * the same extent and compare it byte for byte before testing.
+ *
+ * For example, with a CH5-capable minichlink and the CH572 UART build,
+ * run this from the radio demo directory. Set @p PROBE to your probe's
+ * USB serial number. Check the part name, flash permissions and image
+ * size before continuing. Use a version that supports selecting a probe
+ * by serial and writing individual CodeFlash pages on this chip.
+ *
+ * @code{.sh}
+ * minichlink -C linke -l "${PROBE:?set the probe serial}"
+ * @endcode
+ *
+ * After confirming the CH572, use a new readback file. This example
+ * writes the application, reads the same extent and starts the target.
+ * Reset again with the pairing helper running to catch the boot banner.
+ *
+ * @code{.sh}
+ * (
+ *   set -eu
+ *   image=build/secure-soft/radio.bin
+ *   size=$(wc -c < "$image" | tr -d ' ')
+ *   test "$size" -gt 0 && test "$size" -le 229376 || exit 1
+ *   readback=$(mktemp)
+ *   minichlink -C linke -l "${PROBE:?set the probe serial}" \
+ *     -w "$image" flash -r "$readback" flash "$size" -b
+ *   cmp "$image" "$readback"
+ * )
+ * @endcode
+ *
+ * For CH592F use the CH592F demo directory, confirm CH592 and set the
+ * limit to 442368 bytes. Use @p build/secure/radio.bin for hardware AES.
+ * For other profiles select the corresponding row under @ref ble_images.
+ *
+ * @section ble_pair Provisioning and pairing
+ *
+ * Start the UART reader before reset. Use a trusted, private wired link.
+ * Status lines end in LF. Close any second console before sending data.
+ *
+ * - On @p SC @p provision the firmware needs one byte 0xD8 followed by
+ *   32 independent random bytes from the host OS. This occurs only on a
+ *   blank identity. Send binary bytes directly. Never save or print them.
+ * - Wait for @p SC @p advertising. Select the keyboard in Bluetooth
+ *   Settings or use a GATT central to discover the UART service. Start
+ *   pairing by enabling the protected notifications. On the UART
+ *   profile, enable 6E400003 even if testing only Battery Service.
+ *   The application waits for the UART subscription before reporting
+ *   ready. On the keyboard, wait for the host to enable input reports.
+ * - On @p SC @p passkey enter the six digits displayed by the central
+ *   through the local wired helper, followed by LF. Preserve leading
+ *   zeroes. Avoid logging the entry or using command-line arguments.
+ * - A new pairing reports encrypted fresh and bonded. A returning peer
+ *   reports encrypted resume. Wait for @p SC @p ready before sending
+ *   application data. The firmware drains at most one receive queue
+ *   per poll during setup. A byte arriving in the FIFO during the
+ *   final drain can cross the transition. Keep the wire idle until
+ *   the host has received the complete ready line.
+ * - Disconnect, remove target power, restore it and reconnect. Check for
+ *   a higher generation, one saved bond, encrypted resume and ready,
+ *   without a new passkey request.
+ * .
+ *
+ * Save this example as @p pair.py and install pySerial in your Python 3
+ * environment. Run @p python3 @p pair.py followed by the trusted probe
+ * UART device path in a private terminal. Reset the board at the prompt.
+ * Use a port connected directly to this board. The script sends the
+ * seed only on first use and exits at ready so a binary client can take
+ * over. Keep the central idle until that client opens the port. The
+ * two-minute deadline is checked between reads. Enter the passkey
+ * promptly, as the central may time out much sooner.
+ *
+ * @code{.py}
+ * import getpass, re, secrets, sys, time, warnings
+ * import serial
+ *
+ * warnings.simplefilter("error", getpass.GetPassWarning)
+ * with serial.Serial(sys.argv[1], 115200, timeout=0.5,
+ *                    write_timeout=1) as port:
+ *     print("Reset the board now")
+ *     end = time.monotonic() + 120
+ *     state = "boot"
+ *     while time.monotonic() < end:
+ *         line = port.readline(128).rstrip(b"\r\n")
+ *         if line == b"SC boot":
+ *             state = "start"
+ *         elif state == "start" and line == b"SC provision":
+ *             port.write(b"\xd8" + secrets.token_bytes(32))
+ *             state = "seeded"
+ *         elif line == b"SC advertising":
+ *             print("Connect and enable notifications")
+ *             state = "connect"
+ *         elif state == "connect" and line == b"SC passkey":
+ *             digits = getpass.getpass("Six digits from central > ")
+ *             if not re.fullmatch("[0-9]{6}", digits):
+ *                 raise SystemExit("Expected six digits")
+ *             port.write(digits.encode("ascii") + b"\n")
+ *             del digits
+ *             state = "sent"
+ *         elif line == b"SC ready":
+ *             print("Ready")
+ *             break
+ *         elif line.startswith((b"SC error", b"SC reject",
+ *                               b"SC peer reject", b"SC down")):
+ *             raise SystemExit("Check board status and pairing")
+ *         elif re.fullmatch(b"SC generation [0-9]+ bonds [01]", line):
+ *             print(line.decode("ascii"))
+ *         elif line in (b"SC encrypted resume", b"SC encrypted fresh",
+ *                       b"SC bonded"):
+ *             print(line.decode("ascii"))
+ *     else:
+ *         raise SystemExit("Timed out waiting for ready")
+ * @endcode
+ *
+ * @subsection ble_pair_flow First pairing and bonded reconnect
+ *
+ * @msc
+ *   width="780";
+ *   host [label="Central"], app [label="Application"], sm [label="SMP and LL"], nv [label="Identity store"];
+ *   app=>nv [label="Advance boot generation"];
+ *   nv>>app [label="Verified identity"];
+ *   app=>host [label="Advertise"];
+ *   host=>app [label="Connect"];
+ *   host=>sm [label="Pairing request"];
+ *   host<=>sm [label="Exchange public keys"];
+ *   app=>sm [label="Local passkey entry",linecolour="#087d6a"];
+ *   host<=>sm [label="Confirm, check DHKey and encrypt"];
+ *   sm=>nv [label="Save bond"];
+ *   nv>>sm [label="Verified"];
+ *   host=>app [label="Enable notifications"];
+ *   app=>nv [label="Save subscription change"];
+ *   app>>host [label="Protected reports or data"];
+ *   ... [label="Disconnect and cold boot"];
+ *   app=>nv [label="Read peer and advance generation"];
+ *   host=>app [label="Reconnect"];
+ *   host<=>sm [label="Resume link encryption",linecolour="#087d6a"];
+ *   sm>>app [label="Restore subscriptions"];
+ *   app>>host [label="Protected reports or data"];
+ * @endmsc
+ *
+ * The chart shows one successful ordering. Pairing prompts and discovery
+ * can interleave. The central displays the digits. The wired helper sends
+ * them to the peripheral. @p SC @p ready is a local diagnostic. The HID
+ * path tests the subscription for the selected report protocol. The UART
+ * path requires notifications on the UART transmit characteristic. A
+ * returning central may enable them again if they were disabled.
+ *
+ * @section ble_store Persistent identities
+ *
+ * | Profile | CH572D sector starts | CH592F sector starts |
+ * |---------|----------------------|----------------------|
+ * | UART | 0x38000, 0x39000 | 0x6C000, 0x6D000 |
+ * | HID  | 0x3A000, 0x3B000 | 0x6E000, 0x6F000 |
+ *
+ * The CH572D link script checks the end of @p .ramtext against 0x38000.
+ * The standard CH592F link script exposes the entire 448 KiB CodeFlash.
+ * Run @p check-image to check the final binary on both targets.
+ *
+ * Each identity has two alternating sectors. The store checks ownership,
+ * format, generation and CRC, then advances the persistent seed before
+ * advertising. A CH572D update erases one inactive 4 KiB sector. The
+ * CH592F adapter erases the two owned pages. A storage error requires
+ * investigation. Do not automatically erase an unknown record. The
+ * integrity checks do not protect secrets from physical flash access.
+ *
+ * @warning Finish flash writes before removing power. Each update writes
+ *          the inactive header before the payload and checks both by
+ *          reading them back. If either slot contains unknown data or a
+ *          damaged record, startup stops with @p SC @p error @p reserved
+ *          @p pages, even if the other slot is valid. This prevents a
+ *          rollback to an older seed. Preserve both slots for diagnosis.
+ *
+ * @subsection ble_recover Recovering a lost pairing
+ *
+ * Each profile accepts one bonded central. Forgetting it on the central
+ * alone cannot re-enable pairing. Check the image, the selected peer
+ * and the generation first. There is no unbond command in the demo.
+ *
+ * @warning A deliberate profile reset destroys its bond, address and
+ *          stored seed. Do this only on a known test board whose two
+ *          slots belong to that profile. Never erase unknown contents.
+ *
+ * To start over, remove the selected pairing from the central. Halt
+ * the correct target and use a programmer with range erase support to
+ * erase only the two 4 KiB regions in the selected row and chip column
+ * above. Each range starts at the address shown and ends 0xFFF bytes
+ * later. Leave the other profile and the application untouched. If
+ * only whole-chip erase is available, stop. Confirm that both ranges
+ * are blank using the programmer's raw flash check. Start the helper,
+ * reset the board and verify a new provision prompt and fresh pairing.
+ * Do not copy an older identity over a damaged slot.
+ *
+ * @section ble_test Testing the data path
+ *
+ * - UART uses the Nordic UART Service UUID
+ *   @p 6E400001-B5A3-F393-E0A9-E50E24DCCA9E. Write to the characteristic
+ *   with first field 6E400002. Subscribe to 6E400003 for the
+ *   reverse path. Send 1 to 20 bytes per write. Compare the resulting
+ *   wired byte stream with the original and repeat in reverse. Use
+ *   binary data, including zeroes. Keep diagnostics out of the binary
+ *   comparison. Pace the test one write at a time and verify the
+ *   bytes on the other side before continuing. There is no wired flow
+ *   control. RX capacity is 128 bytes on CH572D and 512 on CH592F.
+ *   The bridge takes up to 20 bytes per new notification. Retries and
+ *   control traffic can delay it. A burst can overflow the queue, and
+ *   the immediate UART write can fail after sending only some bytes.
+ *   On reconnect, check that bytes queued before authorization do not
+ *   appear as notifications. Avoid sending new data during setup.
+ * - Battery Service 0x180F exposes Battery Level 0x2A19. The UART demo
+ *   starts at 80 percent on boot. For @p BATTERY_TEST=1, subscribe, write
+ *   once to UART and wait for a 79 percent notification. Disable Battery
+ *   notifications, write once more and read back 80. The two scripted
+ *   writes restart on each connection. The level itself persists in RAM,
+ *   so finish both writes before disconnecting. A write that leaves the
+ *   level unchanged generates no notification. No sensor is used.
+ * - Keyboard exposes HID Service 0x1812. Leave the switch released when
+ *   connecting. In a focused test window, briefly ground PA9 (CH572D)
+ *   or PB22 (CH592F). Expect usage 0x04 followed by a release.
+ *   Hold each state for three samples on polls at least 4 ms apart.
+ *   Verify that queued and acknowledged each advance by two. A radio
+ *   acknowledgment alone cannot establish delivery to an application.
+ * .
+ *
+ * @section ble_layers Architecture and ownership
+ *
+ * The portable host and controller live above XHAL in @p os/various/ble.
+ * The application selects a profile and supplies its callbacks. Blue boxes
+ * below run in the application or protocol code. Green boxes connect that
+ * code to ChibiOS and the radio. Dashed arrows denote board services.
+ *
+ * @dot
+ * digraph stack {
+ *   graph [bgcolor="transparent", nodesep=0.28, ranksep=0.32, pad=0.12];
+ *   node [shape=box, style="rounded,filled", fontname="Helvetica",
+ *         fontsize=11, color="#5485a5", fontcolor="#122f43",
+ *         fillcolor="#e9f3fa", margin="0.16,0.10"];
+ *   edge [arrowsize=0.65, color="#405e72", penwidth=1.3];
+ *   { rank=same;
+ *     uart [label="UART + Battery\nuart_app.c, nus_att.c"];
+ *     keys [label="HID keyboard\nhid_app.c, ble_hid_keyboard.c"];
+ *   }
+ *   host [label="Portable host\nGAP, GATT / ATT, SMP, fixed L2CAP channels"];
+ *   ll [label="Peripheral controller\nLink Layer, timing, packets and CCM"];
+ *   uart -> host;
+ *   keys -> host;
+ *   host -> ll;
+ *   node [fillcolor="#e0f4ed", color="#368273"];
+ *   owner [label="XHAL binding\nOne owner thread, plan and completion ticket"];
+ *   driver [label="Packet driver\nradio.c, radio_lld.c"];
+ *   radio [label="CH572D or CH592F\nPFIC, LL timers, baseband, RF and DMA"];
+ *   ll -> owner [dir=both];
+ *   owner -> driver [dir=both];
+ *   driver -> radio [dir=both];
+ *   sec [label="Board adapters\nAES, entropy, P-256\nand bond storage",
+ *        fillcolor="#fff2d6", color="#be8835"];
+ *   { rank=same; ll; sec; }
+ *   host -> sec [style=dashed];
+ *   ll -> sec [style=dashed];
+ * }
+ * @enddot
+ *
+ * @ref BLE_PROTOCOL builds without the kernel and XHAL. The connection
+ * object owns packet slots, the channel map and link security. The host
+ * routes signaling, ATT and SMP on fixed L2CAP channels. GATT definitions
+ * outlive connections. Per-peer subscriptions and pending responses are
+ * separate. To add a service, follow nusProfileInit() in @p nus_att.c.
+ * Supply a persistent characteristic array, reserve space for declarations,
+ * values and descriptors, and check the handle from bleGattRegister().
+ * Append handles to preserve a bonded central's cached database.
+ *
+ * @ref HAL_BLE_BINDINGS in @p os/xhal/lib/complex/ble_bindings owns the
+ * execution loop. In @p main.c, the application starts buffered SIO,
+ * locks and starts @p RADIOD1 and calls blePeripheralRun(). The thread
+ * executes application callbacks and waits for radio completion. The
+ * agreement worker returns its result to that thread. Keep callbacks
+ * bounded. No interrupt invokes GATT, SMP or the application key handler.
+ *
+ * The packet driver and platform adapters live in the CH592F radio demo
+ * directory. The CH572D Makefile reuses those sources with its own board,
+ * linker script, startup and @p cfg directory. The low-level driver
+ * understands packets and deadlines. All policy for pairing, ATT and HID
+ * stays above it.
+ *
+ * @section ble_event A connection event
+ *
+ * @msc
+ *   width="780";
+ *   cpu [label="Owner thread"], drv [label="Packet driver"], irq [label="LLE interrupt"], hw [label="Radio"];
+ *   cpu=>cpu [label="Prepare reply slots"];
+ *   cpu=>drv [label="Submit plan"];
+ *   drv=>hw [label="Copy DMA data and arm LL24"];
+ *   drv>>cpu [label="Ticket"];
+ *   cpu=>drv [label="Wait for completion"];
+ *   hw=>irq [label="LL24"];
+ *   irq=>hw [label="Start RX and LL25"];
+ *   hw=>irq [label="RX complete"];
+ *   irq=>irq [label="CRC and reply selection"];
+ *   irq=>hw [label="Release AUTO reply",linecolour="#b36a11"];
+ *   hw=>irq [label="TX complete"];
+ *   irq=>drv [label="Publish terminal result"];
+ *   drv>>cpu [label="Wake with borrowed frame"];
+ *   cpu=>cpu [label="Verify MIC, update link",linecolour="#087d6a"];
+ *   cpu=>cpu [label="Deliver fresh data"];
+ * @endmsc
+ *
+ * This is the successful RX-first path for a protected data packet.
+ * Times reported by the ISR are counter samples at interrupt entry.
+ * They are not measurements of the first or last RF symbol.
+ *
+ * @subsection ble_schedule From discovery to a timed receive window
+ *
+ * - blePeripheralAdvertise() plans channels 37, 38 and 39. A matching
+ *   scan request can trigger a prepared scan response. A CRC-checked
+ *   CONNECT_IND falls outside this filter. blePeripheralConnect() checks
+ *   the timing, peer and connection parameters before entering the link.
+ * - blePeripheralNext() uses bleLlNext() to select the channel and anchor.
+ *   Open RX 700 microseconds before the anchor, plus a drift allowance
+ *   of 600 ppm since the last receive, capped at 6 ms. Allow 200 more
+ *   microseconds to arm. The watchdog covers the negotiated window,
+ *   twice the lead and a 500 microsecond margin, capped at 16 ms.
+ * - bleRadioExchange() sleeps while the scheduled start is more than
+ *   18 ms away, aiming to wake 10 ms before it. At 60 MHz the low 32 bits
+ *   of SysTick wrap every 71.6 seconds. Compute deltas using subtraction
+ *   and keep signed deadline comparisons within half a wrap. LL24 and
+ *   LL25 tick at 2 MHz, or 30 HCLK ticks per radio tick.
+ * - A missed submission returns @p RADIO_LATE without an active ticket.
+ *   The owner skips that event. A timeout waiting on an accepted ticket
+ *   instead requires cancellation and collection of the winning completion.
+ *   Never submit again while the preceding ticket is outstanding.
+ * - The handler checks both CRC indicators before selecting the reply.
+ *   A disagreement suppresses transmission. If LL25 expires at the same
+ *   time, the watchdog takes precedence. Process the borrowed RX frame
+ *   before the next submission or driver restart.
+ * - bleControllerReceive() checks the incoming message integrity code
+ *   (MIC) before advancing protected receive state or dispatching a fresh
+ *   packet. The controller retains a pending frame for retransmission.
+ *   A duplicate does not repeat the application write.
+ * .
+ *
+ * @warning AUTO can transmit an acknowledgment before the owner verifies
+ *          the incoming MIC. A failed check ends the secure path. Do not
+ *          interpret a link acknowledgment as proof of authentication or
+ *          application delivery. This is an experimental peripheral.
+ *
+ * @section ble_ports Platform differences
+ *
+ * The board selects its pads and clock source. @p platform.mk includes
+ * GPIOv3 and UARTv1. The startup code sets up the PFIC and copies
+ * @p .ramtext before @p __late_init() calls @p ch5_clock_init(). Clock
+ * and flash timing changes execute from SRAM. Each demo keeps its own
+ * @p cfg/xmcuconf.h. Select 60 MHz for the radio. The clock alternatives
+ * below are for the wired port.
+ *
+ * | Resource | CH57xx implementation | CH59xx implementation |
+ * |----------|-----------------------|-----------------------|
+ * | Board under os/hal/boards | GENERIC_CH572D | WEACT_CH592F |
+ * | Port under os/xhal/ports/WCH | CH572 | CH592 |
+ * | Expected chip ID | 0x72 | 0x92 |
+ * | HCLK options in MHz | 6.4, 16, 60, 100 | 6.4, 16, 48, 60 |
+ * | PLL at 60 MHz HCLK | 600 MHz / 10 | 480 MHz / 8 |
+ * | SysTick hardware counter | 32 bits | 64 bits, low word used by HAL |
+ * | GPIO vectors | A 17 | A 17, B 18 |
+ * | Console and interrupt | SIOD1, vector 27 | SIOD0, vector 26 |
+ * | Secure UART RX / TX queue | 128 / 256 bytes | 512 / 512 bytes |
+ * | SRAM | 12 KiB | 26 KiB |
+ * | Owner process stack | 2816 bytes | 6144 bytes |
+ * | Agreement worker stack setting | 2304 bytes | 3584 bytes |
+ *
+ * Both radio demos use LLE vector 21 at priority 3. The system timer,
+ * UART and GPIO use priorities 4, 5 and 6 respectively. LL24 wakes the
+ * radio, while LL25 bounds hardware phases. Neither replaces the RT time
+ * base. A higher interrupt priority cannot interrupt a masked section.
+ *
+ * @subsection ble_59xx CH59xx startup and radio
+ *
+ * On the WeAct CH592F, @p startup_ch592.mk selects the QingKe startup.
+ * @p switch_clock() requires the crystal and PLL to be powered. It opens
+ * a separate safe-access window for each protected write, sets flash
+ * timing and checks readback before starting SysTick. A clock failure
+ * halts with @p CH592 @p clock. The wired demo tests UART FIFO loopback,
+ * overrun reporting, recovery and IRQ-driven echo. PB22 is sampled by the
+ * keyboard thread. No GPIO interrupt is required for a key press.
+ *
+ * The radio driver programs the eight odd LL words LL5 through LL19 at
+ * startup. For this CH592F profile they are 140, 118, 140, 110, 140, 110,
+ * 140 and 118. Do not assume reset populated them. The normal build uses
+ * power code 0x05 with BB11 bit 31 set separately. BB15 is 0x2020C. The
+ * value is specific to this startup sequence. The code is not a calibrated
+ * output-power measurement.
+ *
+ * The default @p security/aes_ch592.c adapter supplies one AES block at
+ * a time. It polls completion for at most 150 microseconds before treating
+ * a busy engine as a fault, then clears both register banks on success.
+ * The portable layer builds CCM and CMAC on the selected block primitive.
+ * The CH592F software implementation places its hot code in SRAM.
+ *
+ * @subsection ble_57xx CH57xx startup and radio
+ *
+ * @p startup_ch57x.mk selects 36 vectors. GPIOA implements PA0 through
+ * PA11 and uses the edge register at offset 6. Keep the wired demo's
+ * speed optimization at the 6.4 MHz reset clock. One UART character
+ * allows only about 556 CPU cycles. The FIFO read loop and SIO interrupt
+ * service stay in SRAM at every clock. Additional helpers run there at
+ * both crystal rates. The self-test changes baud and restarts SIOD1.
+ *
+ * The CH572D timing words are 100, 110, 100, 100, 100, 100, 100 and 110.
+ * Set the RF20 offset field to three before calibrating. Restore the
+ * complete 1M PHY field in BB9 when preparing a plan. AUTO needs both
+ * access-address banks. The CH572D BB14 timing value 0x2071F matches
+ * WCH BB_DevInit. On the CH592F this register contains status instead.
+ *
+ * The software build gates the AES-CCM clock and keeps software AES in
+ * flash to conserve SRAM. The hardware build enables that clock and
+ * uses the same block adapter as the CH592F. Check @p gate=off or
+ * @p gate=on in the CH572D banner. Both builds check the clock selection
+ * and run an AES known-answer test before opening the identity store.
+ * Neither silently changes provider on failure.
+ *
+ * Edit @p tools/wch/gen_ch572_header.py to update the register tables.
+ * Regenerate the header and run configuration updaters sequentially
+ * with FMPP available.
+ *
+ * @code{.sh}
+ * python3 tools/wch/gen_ch572_header.py > os/common/ext/WCH/CH572/ch572.h
+ * cd tools/updater
+ * bash update_xmcuconf_ch572.sh ../../demos/WCH/RT-XHAL-CH572D/cfg/xmcuconf.h
+ * bash update_xmcuconf_ch572.sh ../../demos/WCH/RT-XHAL-CH572D-RADIO/cfg/xmcuconf.h
+ * @endcode
+ *
+ * @subsection ble_regs Reading a capture
+ *
+ * BB denotes a baseband register. LL denotes a link engine register.
+ * Each DMA frame begins with the header and the payload length @p n.
+ * Indices in this table start at the first header byte.
+ *
+ * | Field | CH572D | CH592F |
+ * |-------|--------|--------|
+ * | Access address | BB3 and BB24 | BB2 |
+ * | CRC initializer | BB1 and BB22 | BB1 |
+ * | Power control | BB13 | BB11 |
+ * | Start TX | BB0 bit 24 | BB0 bit 23 |
+ * | CRC error | BB16 bit 5 | BB14 bit 5 |
+ * | DMA CRC error | byte n + 5 bit 4 | byte n + 5 bit 4 |
+ * | Signed RSSI sample | byte n + 4 | BB12 bits 22 through 15 |
+ *
+ * In @p radio_lld.c, calibration samples tuning points 0, 39 and 20
+ * and interpolates intermediate settings. For the receive filter it
+ * pulses reset, waits for RF39 completion or 100 half-microsecond ticks
+ * and transfers RF39 bits 4 through 0 to RF20. A separate counter limit
+ * covers a stalled LL clock. Keep this measured code distinct from the
+ * CH572D offset field.
+ *
+ * @subsection ble_soak CH59xx timing diagnostics
+ *
+ * Build @p MODE=secure-soak on CH592F. Supply complete 20-byte UART
+ * records. On disconnect, @p SC @p stats reports interval, events,
+ * replies, misses, CRC errors, late windows, duplicates, TX repeats,
+ * writes, notifications, wrong sizes, timing samples and ordering errors.
+ * Each @p SC @p ticks row gives index, minimum, mean and maximum in HCLK
+ * ticks. Divide by 60 for microseconds at 60 MHz.
+ *
+ * | Index | Measurement |
+ * |-------|-------------|
+ * | 0 | RX interrupt to reply publication |
+ * | 1 | RX interrupt to AUTO release |
+ * | 2 | RX interrupt to TX completion |
+ * | 3 | RX interrupt to start of bleLlCryptoOpen() |
+ * | 4 | Time spent in bleLlCryptoOpen() |
+ * | 5 | RX interrupt to return from bleLlCryptoOpen() |
+ *
+ * Inspect @p sample() and @p report() in @p ble_secure.c for the
+ * measurement boundaries. Check sample count and ordering errors before
+ * interpreting averages. This instrumentation is absent from normal
+ * keyboard and UART images.
+ *
+ * @section ble_diag Interpreting failures
+ *
+ * A boot, a new bond or a change in notification settings can trigger
+ * a flash commit. Programming and erasing mask interrupts. Pause wired
+ * traffic during subscription changes. The demo does not report the
+ * buffered SIO overflow flag on its binary channel. Verify byte counts
+ * at both endpoints. A radio fault stops the demo until reset.
+ *
+ * Repeatedly missing all three submission deadlines can keep the owner
+ * retrying after its normal sleep without transmitting any packets.
+ * Check for advertisements over the air when diagnosing discovery.
+ *
+ * The HID status sample reports received events, misses, CRC errors,
+ * duplicates and late windows separately. A late window means that the
+ * radio could not arm on time. It does not establish that a packet was
+ * transmitted or lost. Check UART load, callback execution time and
+ * flash operations when late counts grow. For a discovery timeout, check
+ * the three advertising channels independently. The advertising log
+ * records entry into the application loop. Confirm transmission on air.
+ *
+ * @section ble_origins Provenance
+ *
+ * Eric Molitor began reverse engineering the Bridge75 keyboard in December
+ * 2024 and published the first Bridge75 OpenFirmware releases in early 2025.
+ * The work expanded to other WCH chips in summer 2025, with partially
+ * working radio firmware in summer 2026 and working BLE HID in September
+ * 2026. He later adopted portions of CH32fun's radio and flash routines
+ * because he found they worked better than his original implementations.
+ * The idea of using software AES on the CH570 came from the CH32FUN Discord.
+ *
+ * The shared demo's @p NOTICE identifies the authors and source revisions
+ * for the adaptations in @p radio_lld.c and @p security/flash_ch592.c.
+ * Both files carry Apache-2.0 OR MIT terms and retain the MIT notice for
+ * the incorporated portions. See @p security/p256/LICENSE for P256-M.
+ */
