@@ -59,6 +59,14 @@
  */
 
 /**
+ * @defgroup BLE_HCI BLE Host Controller Interface
+ *
+ * @brief   Boundary between the BLE host and a BLE controller.
+ *
+ * @ingroup various
+ */
+
+/**
  * @defgroup SHELL Command Shell
  *
  * @brief   Small extendible command line shell.
