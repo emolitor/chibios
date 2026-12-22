@@ -66,6 +66,9 @@ endif
 ifneq ($(findstring HAL_USE_EFL TRUE,$(XHALCONF)),)
 XHALSRC += $(CHIBIOS)/os/xhal/src/hal_efl.c
 endif
+ifneq ($(findstring HAL_USE_RADIO TRUE,$(XHALCONF)),)
+XHALSRC += $(CHIBIOS)/os/xhal/src/hal_radio.c
+endif
 ifneq ($(findstring HAL_USE_RTC TRUE,$(XHALCONF)),)
 XHALSRC += $(CHIBIOS)/os/xhal/src/hal_rtc.c
 endif
@@ -112,6 +115,7 @@ XHALSRC = $(CHIBIOS)/os/xhal/src/hal.c \
           $(CHIBIOS)/os/xhal/src/hal_mailbox.c \
           $(CHIBIOS)/os/xhal/src/hal_pal.c \
           $(CHIBIOS)/os/xhal/src/hal_pwm.c \
+          $(CHIBIOS)/os/xhal/src/hal_radio.c \
           $(CHIBIOS)/os/xhal/src/hal_rtc.c \
           $(CHIBIOS)/os/xhal/src/hal_sdc.c \
           $(CHIBIOS)/os/xhal/src/hal_sio.c \

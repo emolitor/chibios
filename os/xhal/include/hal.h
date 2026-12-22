@@ -216,6 +216,10 @@
 #define HAL_USE_PWM                         FALSE
 #endif
 
+#if !defined(HAL_USE_RADIO)
+#define HAL_USE_RADIO                       FALSE
+#endif
+
 #if !defined(HAL_USE_RTC)
 #define HAL_USE_RTC                         FALSE
 #endif
@@ -391,6 +395,7 @@ static inline bool halClockResume(void) {
 #include "hal_icu.h"
 #include "hal_mailbox.h"
 #include "hal_pwm.h"
+#include "hal_radio.h"
 #include "hal_rtc.h"
 //#include "hal_serial.h"
 #include "hal_sdc.h"

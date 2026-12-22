@@ -67,6 +67,7 @@
 #define HAL_USE_ICU                         ${doc.HAL_USE_ICU!"FALSE"}
 #define HAL_USE_MAILBOX                     ${doc.HAL_USE_MAILBOX!"FALSE"}
 #define HAL_USE_PWM                         ${doc.HAL_USE_PWM!"FALSE"}
+#define HAL_USE_RADIO                       ${doc.HAL_USE_RADIO!"FALSE"}
 #define HAL_USE_RTC                         ${doc.HAL_USE_RTC!"FALSE"}
 #define HAL_USE_SDC                         ${doc.HAL_USE_SDC!"FALSE"}
 #define HAL_USE_SIO                         ${doc.HAL_USE_SIO!"FALSE"}
@@ -149,6 +150,13 @@
 #define ETH_USE_SYNCHRONIZATION             ${doc.ETH_USE_SYNCHRONIZATION!"TRUE"}
 #define ETH_USE_EVENTS                      ${doc.ETH_USE_EVENTS!"FALSE"}
 #define ETH_USE_CONFIGURATIONS              ${doc.ETH_USE_CONFIGURATIONS!"FALSE"}
+
+/*===========================================================================*/
+/* Radio driver settings.                                                    */
+/*===========================================================================*/
+
+#define RADIO_USE_SYNCHRONIZATION           ${doc.RADIO_USE_SYNCHRONIZATION!"TRUE"}
+#define RADIO_USE_CONFIGURATIONS            ${doc.RADIO_USE_CONFIGURATIONS!"FALSE"}
 
 /*===========================================================================*/
 /* SDC driver settings.                                                      */
