@@ -29,3 +29,10 @@
  *
  * @ingroup HAL_BLE
  */
+
+/**
+ * @defgroup BLE_CONTROLLER_BASE BLE Controller Base
+ * @brief   Common base class for BLE controllers.
+ *
+ * @ingroup HAL_BLE
+ */
