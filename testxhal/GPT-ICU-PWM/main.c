@@ -420,6 +420,13 @@ static void test_pwm(void) {
   CHECK(pwm_start(FREQUENCY, 1U, PWM_OUTPUT_ACTIVE_HIGH) != HAL_RET_SUCCESS);
   CHECK(pwm_start(FREQUENCY, 65536U, PWM_OUTPUT_ACTIVE_HIGH) !=
         HAL_RET_SUCCESS);
+  pwm_config.enabled_events = PWM_EVENT_CHANNEL(0);
+  CHECK(pwm_start(FREQUENCY, 1000U, PWM_OUTPUT_ACTIVE_HIGH) !=
+        HAL_RET_SUCCESS);
+  pwm_config.enabled_events = PWM_EVENT_PERIOD | PWM_EVENT_CHANNEL(1);
+  CHECK(pwm_start(FREQUENCY, 1000U, PWM_OUTPUT_ACTIVE_HIGH) !=
+        HAL_RET_SUCCESS);
+  pwm_config.enabled_events = 0U;
   CHECK(drvStart(&PWMDX, NULL) == HAL_RET_SUCCESS);
 
   /* Both polarities, all the pads with different widths.*/
