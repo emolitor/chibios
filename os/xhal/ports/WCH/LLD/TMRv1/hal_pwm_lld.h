@@ -21,7 +21,7 @@
  *          output of the unit, PWM1 on the CH572 and CH570 and PWM4 on the
  *          other devices.
  * @note    The unit only has an interrupt for the cycle, there are no channel
- *          events.
+ *          events. A configuration that enables them is refused.
  *
  * @addtogroup HAL_PWM
  * @{

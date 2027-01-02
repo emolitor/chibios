@@ -167,6 +167,12 @@ static bool pwm_lld_configure(hal_pwm_driver_c *pwmp,
       (cfg->period < PWM_MIN_PERIOD) || (cfg->period > PWM_MAX_PERIOD)) {
     return true;
   }
+
+  /* The unit does not have compare interrupts.*/
+  if ((cfg->enabled_events & ~PWM_EVENT_PERIOD) != 0U) {
+    return true;
+  }
+
   divider = CH5_HCLK / cfg->frequency;
   if (divider > CH5_PWMX_MAX_DIVIDER) {
     return true;
