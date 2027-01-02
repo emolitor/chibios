@@ -78,6 +78,18 @@
 #define CH5_UART0_FIFO_SIZE         8U
 #endif
 
+/* SPI attributes. The pads are PA12 to PA15, as SCS, SCK, MOSI and MISO. The
+   type selects the register layout. The driver has not been tried on the
+   CH585.*/
+#if defined(CH587W)
+#define CH5_HAS_SPI0                TRUE
+#define CH5_SPI_TYPE                587U
+#define CH5_SPI0_SCS_PAD            12U
+#define CH5_SPI_SRAM_SIZE           (256U * 1024U)
+#else
+#define CH5_HAS_SPI0                FALSE
+#endif
+
 /* USB attributes. The full speed controller, device mode, on PB10 (D-)
    and PB11 (D+), CH587 datasheet chapter 18. WCH_USBFS_CH5 selects the CH5
    variant of the USBFSv2 driver. The DMA address registers want word
