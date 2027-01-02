@@ -46,9 +46,12 @@
  *          two erases. The reference manual does not document programming
  *          a page twice, only set this option to @p TRUE on parts where it
  *          has been characterized.
- * @note    MFS programs each page several times, it needs this option set
- *          to @p TRUE: with @p FALSE every record write after the first
- *          one in a page fails.
+ *          On the devices that also program by half words, see
+ *          @p CH32_FLASH_PROGRAM_SIZE in the registry, the rule is applied
+ *          to the half words of the request and not to the whole page.
+ * @note    MFS programs each page several times. On the devices that only
+ *          program whole pages it needs this option set to @p TRUE: with
+ *          @p FALSE every record write after the first one in a page fails.
  */
 #if !defined(CH32_EFL_REWRITABLE) || defined(__DOXYGEN__)
 #define CH32_EFL_REWRITABLE                 FALSE
@@ -56,8 +59,8 @@
 
 /**
  * @brief   Time limit of a page program operation, in microseconds.
- * @note    The datasheet maximum is 2.5ms on the CH32V205 and 2.0ms on the
- *          CH32X035.
+ * @note    The datasheet maximum is 2.5ms on the CH32V205, 2.0ms on the
+ *          CH32X035 and 15ms on the CH32V407.
  */
 #if !defined(CH32_EFL_PROGRAM_TIMEOUT_US) || defined(__DOXYGEN__)
 #define CH32_EFL_PROGRAM_TIMEOUT_US         25000U
@@ -65,11 +68,32 @@
 
 /**
  * @brief   Time limit of a sector erase operation, in microseconds.
- * @note    The datasheet maximum is 7.5ms on the CH32V205 and 3.3ms on the
- *          CH32X035.
+ * @note    The datasheet maximum is 7.5ms on the CH32V205, 3.3ms on the
+ *          CH32X035 and 50ms on the CH32V407.
  */
 #if !defined(CH32_EFL_ERASE_TIMEOUT_US) || defined(__DOXYGEN__)
 #define CH32_EFL_ERASE_TIMEOUT_US           75000U
+#endif
+
+/**
+ * @brief   Programs the whole pages in the fast mode.
+ * @details When @p FALSE also the whole pages are programmed by half words,
+ *          this takes longer. Only possible on the devices that program by
+ *          half words, see @p CH32_FLASH_PROGRAM_SIZE in the registry.
+ * @note    Devices with two cores: on the CH32H417 a page program hangs the
+ *          whole device if the other core runs from the flash and reads it in
+ *          the meantime, the debugger cannot connect then and only a reset or
+ *          the watchdog gets the device out of it. The erase and the half
+ *          words only delay the other core. So the default is @p FALSE there,
+ *          set it to @p TRUE only if the other core does not use the flash
+ *          during a program operation.
+ */
+#if !defined(CH32_EFL_USE_PAGE_PROGRAM) || defined(__DOXYGEN__)
+#if (CH32_HAS_DUAL_CORE == FALSE) || defined(__DOXYGEN__)
+#define CH32_EFL_USE_PAGE_PROGRAM           TRUE
+#else
+#define CH32_EFL_USE_PAGE_PROGRAM           FALSE
+#endif
 #endif
 /** @} */
 
@@ -79,6 +103,26 @@
 
 #if !defined(CH32_HAS_EFL) || (CH32_HAS_EFL == FALSE)
 #error "EFL not present in the selected device"
+#endif
+
+#if !defined(CH32_FLASH_ERASED_WORD) ||                                    \
+    !defined(CH32_FLASH_PROGRAM_SIZE) ||                                   \
+    !defined(CH32_FLASH_HAS_PAGE_BUFFER)
+#error "CH32_FLASH_xxx attributes not defined in registry"
+#endif
+
+#if (CH32_FLASH_PROGRAM_SIZE != 2U) &&                                     \
+    (CH32_FLASH_PROGRAM_SIZE != CH32_FLASH_PAGE_SIZE)
+#error "unsupported CH32_FLASH_PROGRAM_SIZE in registry"
+#endif
+
+#if (CH32_EFL_USE_PAGE_PROGRAM != TRUE) &&                                 \
+    (CH32_EFL_USE_PAGE_PROGRAM != FALSE)
+#error "invalid CH32_EFL_USE_PAGE_PROGRAM value, TRUE or FALSE"
+#endif
+
+#if (CH32_EFL_USE_PAGE_PROGRAM == FALSE) && (CH32_FLASH_PROGRAM_SIZE != 2U)
+#error "CH32_EFL_USE_PAGE_PROGRAM is required by this device"
 #endif
 
 #if ((CH32_EFL_REWRITABLE) != TRUE) && ((CH32_EFL_REWRITABLE) != FALSE)
