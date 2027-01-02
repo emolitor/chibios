@@ -53,7 +53,8 @@
  *          until the next SETUP packet and the request times out. If set to
  *          @p TRUE the driver makes the other IN endpoints answer NAK until
  *          the request is over.
- * @note    Seen on CH32V205. Not checked on the other devices.
+ * @note    Seen on CH32V205, not present on CH32H417. Not checked on the
+ *          other devices.
  * @note    The application must not wait for an IN transfer of another
  *          endpoint before it acknowledges such a request, the transfer
  *          waits for the status stage. After a request acknowledged later
