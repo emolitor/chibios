@@ -39,6 +39,9 @@
    CH587W.*/
 #define CH5_SYSCLK                          ${doc.CH5_SYSCLK!"78000000U"}
 
+/* SPI unit, as master, CH587W only.*/
+#define CH5_SPI_USE_SPI0                    ${doc.CH5_SPI_USE_SPI0!"FALSE"}
+
 #define CH5_SIO_USE_UART0                   ${doc.CH5_SIO_USE_UART0!"FALSE"}
 #define CH5_SIO_USE_UART1                   ${doc.CH5_SIO_USE_UART1!"FALSE"}
 #define CH5_SIO_USE_UART2                   ${doc.CH5_SIO_USE_UART2!"FALSE"}
@@ -56,6 +59,7 @@
 
 #define CH5_IRQ_RADIO_PRIORITY              ${doc.CH5_IRQ_RADIO_PRIORITY!"3"}
 #define CH5_IRQ_ADC1_PRIORITY               ${doc.CH5_IRQ_ADC1_PRIORITY!"5"}
+#define CH5_IRQ_SPI0_PRIORITY               ${doc.CH5_IRQ_SPI0_PRIORITY!"5"}
 #define CH5_IRQ_UART_PRIORITY               ${doc.CH5_IRQ_UART_PRIORITY!"5"}
 #define CH5_IRQ_GPIO_PRIORITY               ${doc.CH5_IRQ_GPIO_PRIORITY!"6"}
 #define QINGKE_ST_IRQ_PRIORITY              ${doc.QINGKE_ST_IRQ_PRIORITY!"4"}
