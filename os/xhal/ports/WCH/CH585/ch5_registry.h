@@ -78,6 +78,18 @@
 #define CH5_UART0_FIFO_SIZE         8U
 #endif
 
+/* SPI attributes. The pads are PA12 to PA15, as SCS, SCK, MOSI and MISO. The
+   type selects the register layout. The driver has not been tried on the
+   CH585.*/
+#if defined(CH587W)
+#define CH5_HAS_SPI0                TRUE
+#define CH5_SPI_TYPE                587U
+#define CH5_SPI0_SCS_PAD            12U
+#define CH5_SPI_SRAM_SIZE           (256U * 1024U)
+#else
+#define CH5_HAS_SPI0                FALSE
+#endif
+
 /* TMR and PWMX attributes. The type selects the register layout. The channels
    are PWM4 to PWM9, PWM10 and PWM11 do not have 16 bits. The drivers have not
    been tried on the CH585.*/

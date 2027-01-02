@@ -264,6 +264,7 @@ uint32_t ch32_efl_end_status(FLASH_TypeDef *flash) {
                                                  CH32_EFL_RES_OK;
 }
 
+#if (CH32_EFL_USE_PAGE_PROGRAM == TRUE) || defined(__DOXYGEN__)
 /**
  * @brief   Programs a page through the fast programming buffer.
  * @details Reference manual section 27.4.5, steps 3 to 15, section 32.5.6,
@@ -331,6 +332,7 @@ static uint32_t ch32_efl_ram_program_page(FLASH_TypeDef *flash,
 
   return res;
 }
+#endif /* CH32_EFL_USE_PAGE_PROGRAM == TRUE */
 
 #if CH32_EFL_HAS_HALF_WORDS || defined(__DOXYGEN__)
 /**
@@ -453,7 +455,10 @@ static uint32_t ch32_efl_program(FLASH_TypeDef *flash, uint8_t *dst,
   uint32_t res;
 
 #if CH32_EFL_HAS_HALF_WORDS
-  if (n < CH32_FLASH_PAGE_SIZE) {
+#if CH32_EFL_USE_PAGE_PROGRAM == TRUE
+  if (n < CH32_FLASH_PAGE_SIZE)
+#endif
+  {
     const uint16_t *src = (const uint16_t *)page;
     size_t i;
 
@@ -477,12 +482,14 @@ static uint32_t ch32_efl_program(FLASH_TypeDef *flash, uint8_t *dst,
   (void)n;
 #endif
 
+#if CH32_EFL_USE_PAGE_PROGRAM == TRUE
   sts = chSysGetStatusAndLockX();
   res = ch32_efl_ram_program_page(flash, (volatile uint32_t *)dst, page,
                                   CH32_EFL_PROGRAM_LIMIT);
   chSysRestoreStatusX(sts);
 
   return res;
+#endif
 }
 
 /**
@@ -547,6 +554,14 @@ msg_t efl_lld_start(hal_efl_driver_c *self) {
   if ((flash->OBR & FLASH_OBR_RDPRT) != 0U) {
     return HAL_RET_HW_FAILURE;
   }
+
+#if defined(FLASH_CFGR0_DBMODE)
+  /* The sectors are smaller in the devices with a single flash bank, the
+     sizes in the registry are for two.*/
+  if ((flash->CFGR0 & FLASH_CFGR0_DBMODE) == 0U) {
+    return HAL_RET_HW_FAILURE;
+  }
+#endif
 
 #if CH32_HSI_ALWAYS_ON == FALSE
   /* The controller needs the HSI to program and erase (reference manual

@@ -74,6 +74,27 @@
 #if !defined(CH32_EFL_ERASE_TIMEOUT_US) || defined(__DOXYGEN__)
 #define CH32_EFL_ERASE_TIMEOUT_US           75000U
 #endif
+
+/**
+ * @brief   Programs the whole pages in the fast mode.
+ * @details When @p FALSE also the whole pages are programmed by half words,
+ *          this takes longer. Only possible on the devices that program by
+ *          half words, see @p CH32_FLASH_PROGRAM_SIZE in the registry.
+ * @note    Devices with two cores: on the CH32H417 a page program hangs the
+ *          whole device if the other core runs from the flash and reads it in
+ *          the meantime, the debugger cannot connect then and only a reset or
+ *          the watchdog gets the device out of it. The erase and the half
+ *          words only delay the other core. So the default is @p FALSE there,
+ *          set it to @p TRUE only if the other core does not use the flash
+ *          during a program operation.
+ */
+#if !defined(CH32_EFL_USE_PAGE_PROGRAM) || defined(__DOXYGEN__)
+#if (CH32_HAS_DUAL_CORE == FALSE) || defined(__DOXYGEN__)
+#define CH32_EFL_USE_PAGE_PROGRAM           TRUE
+#else
+#define CH32_EFL_USE_PAGE_PROGRAM           FALSE
+#endif
+#endif
 /** @} */
 
 /*===========================================================================*/
@@ -93,6 +114,15 @@
 #if (CH32_FLASH_PROGRAM_SIZE != 2U) &&                                     \
     (CH32_FLASH_PROGRAM_SIZE != CH32_FLASH_PAGE_SIZE)
 #error "unsupported CH32_FLASH_PROGRAM_SIZE in registry"
+#endif
+
+#if (CH32_EFL_USE_PAGE_PROGRAM != TRUE) &&                                 \
+    (CH32_EFL_USE_PAGE_PROGRAM != FALSE)
+#error "invalid CH32_EFL_USE_PAGE_PROGRAM value, TRUE or FALSE"
+#endif
+
+#if (CH32_EFL_USE_PAGE_PROGRAM == FALSE) && (CH32_FLASH_PROGRAM_SIZE != 2U)
+#error "CH32_EFL_USE_PAGE_PROGRAM is required by this device"
 #endif
 
 #if ((CH32_EFL_REWRITABLE) != TRUE) && ((CH32_EFL_REWRITABLE) != FALSE)
