@@ -33,6 +33,9 @@
  * @name    CH32X035 capabilities
  * @{
  */
+/* Cores attributes.*/
+#define CH32_HAS_DUAL_CORE                  FALSE
+
 /* GPIO attributes. Ports of 24 pads, the number of pads bonded out
    depends on the package.*/
 #define CH32_HAS_GPIOA                      TRUE
@@ -86,8 +89,25 @@
 /* DMA attributes. There is no request multiplexer, each peripheral request is
    wired to one channel, all the requests of a channel are in OR.*/
 #define CH32_DMA_HAS_EXTEM                  FALSE
+#define CH32_DMA_HAS_MUX                    FALSE
 #define CH32_DMA1_NUM_CHANNELS              8
 #define CH32_DMA2_NUM_CHANNELS              0
+
+/* ADC attributes. There is a single unit, channel 15 is the internal
+   reference, there is no temperature sensor. The clock divider is in the
+   unit. The sampling times are from 4 to 11 cycles. The trigger output of
+   TIM2 is high when idle, enabling the trigger in the same write that selects
+   it starts a conversion.*/
+#define CH32_ADC_BUS_CLOCK                  CH32_SYSCLK
+#define CH32_ADC_SAMPLING_TYPE              3
+#define CH32_ADC_HAS_AUX                    FALSE
+#define CH32_ADC_HAS_CALIBRATION            FALSE
+#define CH32_ADC_HAS_TSVREFE                FALSE
+#define CH32_ADC_HAS_CTLR3                  TRUE
+#define CH32_ADC_TRIGGER_SETTLING           TRUE
+#define CH32_HAS_ADC1                       TRUE
+#define CH32_ADC1_DMA_STREAM                CH32_DMA_STREAM_ID(1, 1)
+#define CH32_HAS_ADC2                       FALSE
 
 /* SPI attributes. There is no I2S.*/
 #define CH32_HAS_SPI1                       TRUE
@@ -126,7 +146,14 @@
 #define CH32_FLASH_SIZE                     (62U * 1024U)
 #define CH32_FLASH_PAGE_SIZE                256U
 #define CH32_FLASH_SECTOR_SIZE              1024U
+#define CH32_FLASH_ERASED_WORD              0xFFFFFFFFU
+#define CH32_FLASH_PROGRAM_SIZE             256U
+#define CH32_FLASH_HAS_PAGE_BUFFER          TRUE
 #define CH32_HSI_ALWAYS_ON                  TRUE
+
+/* WDG attributes. There is no low speed oscillator, the unit divides the HSI.*/
+#define CH32_HAS_IWDG                       TRUE
+#define CH32_IWDG_CLOCK                     (CH32_HSICLK / 1024U)
 /** @} */
 
 #endif /* CH32_REGISTRY_H */
