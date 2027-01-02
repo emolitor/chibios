@@ -33,6 +33,9 @@
  * @name    CH32V407 capabilities
  * @{
  */
+/* Cores attributes.*/
+#define CH32_HAS_DUAL_CORE                  FALSE
+
 /* Flash attributes, the zero wait and the slow parts together. The address is
    the one of the memory, FLASH_BASE in the device header is the one of the
    registers.*/
@@ -43,6 +46,18 @@
 #define CH32_FLASH_SIZE                     (992U * 1024U)
 #endif
 
+/* EFL attributes. The memory is programmed in 256 bytes pages or by half
+   words and erased in 4kB sectors, an erased word is not all ones (reference
+   manual sections 32.5.3, 32.5.4 and 32.5.6). The pages are loaded without
+   the buffer commands of the other devices.*/
+#define CH32_HAS_EFL                        TRUE
+#define CH32_FLASH_PAGE_SIZE                256U
+#define CH32_FLASH_SECTOR_SIZE              4096U
+#define CH32_FLASH_ERASED_WORD              0xE339E339U
+#define CH32_FLASH_PROGRAM_SIZE             2U
+#define CH32_FLASH_HAS_PAGE_BUFFER          FALSE
+#define CH32_HSI_ALWAYS_ON                  FALSE
+
 /* GPIO attributes. The ports exist on all the packages, the number of pads
    bonded out depends on the package. There is no alternate function selector
    per pad, the AFIO block remaps whole peripherals.*/
@@ -52,6 +67,8 @@
 #define CH32_HAS_GPIOD                      TRUE
 #define CH32_HAS_GPIOE                      TRUE
 #define CH32_GPIO_HAS_AFR                   FALSE
+#define CH32_GPIO_HAS_SPEED                 FALSE
+#define CH32_EXTI_LINES_PER_CR              4U
 
 /* USART attributes. USART1 is on the PB2 bus, all the others on PB1. The
    CH32V407KEU6 does not have USART4, USART6 and USART10.*/
@@ -92,6 +109,7 @@
    wired to one channel, all the requests of a channel are in OR. The channels
    from 8 on are extended channels, with their own flags registers.*/
 #define CH32_DMA_HAS_EXTEM                  TRUE
+#define CH32_DMA_HAS_MUX                    FALSE
 #define CH32_DMA1_NUM_CHANNELS              13
 #define CH32_DMA2_NUM_CHANNELS              11
 
@@ -192,6 +210,10 @@
 #define CH32_ADC_BUS_CLOCK                  CH32_PCLK2
 #define CH32_ADC_SAMPLING_TYPE              1
 #define CH32_ADC_HAS_AUX                    TRUE
+#define CH32_ADC_HAS_CALIBRATION            TRUE
+#define CH32_ADC_HAS_TSVREFE                TRUE
+#define CH32_ADC_HAS_CTLR3                  FALSE
+#define CH32_ADC_TRIGGER_SETTLING           FALSE
 #define CH32_HAS_ADC1                       TRUE
 #define CH32_ADC1_DMA_STREAM                CH32_DMA_STREAM_ID(1, 12)
 #define CH32_HAS_ADC2                       TRUE
@@ -217,6 +239,7 @@
 
 /* Watchdogs attributes.*/
 #define CH32_HAS_IWDG                       TRUE
+#define CH32_IWDG_CLOCK                     CH32_LSICLK
 
 /* RNG attributes.*/
 #define CH32_HAS_RNG1                       TRUE

@@ -33,6 +33,9 @@
  * @name    CH32V205 capabilities
  * @{
  */
+/* Cores attributes.*/
+#define CH32_HAS_DUAL_CORE                  FALSE
+
 /* GPIO attributes. The ports exist on all the packages, the number of pads
    bonded out depends on the package. Each pad has an alternate function
    selector in the AFIO block.*/
@@ -42,6 +45,8 @@
 #define CH32_HAS_GPIOD                      TRUE
 #define CH32_HAS_GPIOE                      TRUE
 #define CH32_GPIO_HAS_AFR                   TRUE
+#define CH32_GPIO_HAS_SPEED                 FALSE
+#define CH32_EXTI_LINES_PER_CR              4U
 
 /* USART attributes. USART1 is on the PB2 bus, all the others on PB1.*/
 #define CH32_HAS_USART1                     TRUE
@@ -100,16 +105,22 @@
    wired to one channel, all the requests of a channel are in OR. Some
    requests can be moved to another channel in the EXTEND_CTR1 register.*/
 #define CH32_DMA_HAS_EXTEM                  FALSE
+#define CH32_DMA_HAS_MUX                    FALSE
 #define CH32_DMA1_NUM_CHANNELS              8
 #define CH32_DMA2_NUM_CHANNELS              8
 
 /* ADC attributes. There is a single unit, channels 16, 17 and 18 are the
    temperature sensor, the internal reference and VDDA/2. The sampling times
    are from 3.5 to 239.5 cycles. The stream is that of the reset value of the
-   EXTEND_CTR1 register.*/
+   EXTEND_CTR1 register. Enabling a trigger in the same write that selects it
+   starts a conversion if the source is high.*/
 #define CH32_ADC_BUS_CLOCK                  CH32_PCLK2
 #define CH32_ADC_SAMPLING_TYPE              2
 #define CH32_ADC_HAS_AUX                    FALSE
+#define CH32_ADC_HAS_CALIBRATION            TRUE
+#define CH32_ADC_HAS_TSVREFE                TRUE
+#define CH32_ADC_HAS_CTLR3                  FALSE
+#define CH32_ADC_TRIGGER_SETTLING           TRUE
 #define CH32_HAS_ADC1                       TRUE
 #define CH32_ADC1_DMA_STREAM                CH32_DMA_STREAM_ID(1, 1)
 #define CH32_HAS_ADC2                       FALSE
@@ -172,7 +183,14 @@
 #define CH32_FLASH_SIZE                     (256U * 1024U)
 #define CH32_FLASH_PAGE_SIZE                256U
 #define CH32_FLASH_SECTOR_SIZE              2048U
+#define CH32_FLASH_ERASED_WORD              0xFFFFFFFFU
+#define CH32_FLASH_PROGRAM_SIZE             256U
+#define CH32_FLASH_HAS_PAGE_BUFFER          TRUE
 #define CH32_HSI_ALWAYS_ON                  FALSE
+
+/* WDG attributes.*/
+#define CH32_HAS_IWDG                       TRUE
+#define CH32_IWDG_CLOCK                     CH32_LSICLK
 /** @} */
 
 #endif /* CH32_REGISTRY_H */
