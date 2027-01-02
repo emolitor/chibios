@@ -56,11 +56,11 @@
 /* Divider of the transfers that are checked by software, bit by bit.*/
 #define SLOW                    254U
 
-/* The code runs from flash, its speed depends on HCLK and on the flash timing for
-   it. Before a start function returns the unit has sent up to MISSED bits, which
-   the software does not see. LATENCY is the time of a transfer besides the bits
-   with the debug checks, FIFO_CYCLES the one of each byte that does not use the
-   DMA, in cycles.*/
+/* The code runs from flash, its speed depends on HCLK and on the flash timing
+   for it. Before a start function returns the unit has sent up to MISSED bits,
+   which the software does not see. LATENCY is the time of a transfer besides
+   the bits with the debug checks, FIFO_CYCLES the one of each byte that does
+   not use the DMA, in cycles.*/
 #if (CH5_HCLK >= 60000000U) && (CH5_HCLK <= 78000000U)
 #define MISSED                  7U
 #define LATENCY                 24000U

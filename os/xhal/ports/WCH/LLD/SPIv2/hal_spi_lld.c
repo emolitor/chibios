@@ -56,7 +56,7 @@
 #define SPI_CTRL_CFG_USER           (CH5_SPI_LSB_FIRST | CH5_SPI_INPUT_DELAY)
 
 /* The flash has no cache, a loop in it is many times slower than in RAM.*/
-#define SPI_RAM_CODE                __attribute__((section(".ramtext"), noinline))
+#define SPI_RAM_CODE                CC_NO_INLINE CC_SECTION(".ramtext")
 
 /* All the interrupt flags, the remaining bit is a status.*/
 #define SPI_INT_ALL                 0xBFU
