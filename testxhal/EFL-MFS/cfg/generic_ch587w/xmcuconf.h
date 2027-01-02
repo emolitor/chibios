@@ -38,12 +38,19 @@
    zero keeps all of it in SRAM.*/
 #define CH5_SIO_COMPACT_FROM                0U
 
+/* ADC unit, CH587W only.*/
+#define CH5_ADC_USE_ADC1                    FALSE
+
 #define CH5_BLE_RADIO_USE_RADIO1            FALSE
 #define CH5_BLE_RADIO_USE_LE_2M             FALSE
 
 #define CH5_IRQ_RADIO_PRIORITY              3
+#define CH5_IRQ_ADC1_PRIORITY               5
 #define CH5_IRQ_UART_PRIORITY               5
 #define CH5_IRQ_GPIO_PRIORITY               6
 #define QINGKE_ST_IRQ_PRIORITY              4
+
+/* Watchdog, CH587W only.*/
+#define CH5_WDG_USE_WDOG                    FALSE
 
 #endif /* XMCUCONF_H */
