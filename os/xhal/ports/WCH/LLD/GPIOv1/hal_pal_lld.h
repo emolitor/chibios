@@ -295,7 +295,7 @@ typedef uint32_t iopadid_t;
 /**
  * @brief   Pad events of the lines 0 to 7 on this core.
  * @note    Only for the devices with two EXTI vectors of eight lines each. On
- *          a dual core device a vector is served by one core only, the last
+ *          a dual core device a vector is served by one core only, the first
  *          one that enables it: if both the images use pad events then each
  *          one must disable the group of lines used by the other.
  */
